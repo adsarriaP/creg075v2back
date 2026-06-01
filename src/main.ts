@@ -15,7 +15,18 @@ async function bootstrap() {
       transform: true,
     }),
   );
-  app.enableCors();
+  const corsOrigins = String(process.env.CORS_ORIGINS || '')
+    .split(',')
+    .map((o) => o.trim())
+    .filter(Boolean);
+  if (corsOrigins.length) {
+    app.enableCors({
+      origin: corsOrigins,
+      credentials: true,
+    });
+  } else {
+    app.enableCors();
+  }
   await app.listen(process.env.PORT, '0.0.0.0');
   logger.log(`App proyectos corriendo en el puerto ${process.env.PORT}`);
 }
