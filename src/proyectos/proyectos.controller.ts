@@ -133,6 +133,12 @@ export class ProyectosController {
   }
 
   @UseGuards(JwtAuthGuard)
+  @Get('asignacion-disenador/trazabilidad')
+  listarAsignacionDisenadorTrazabilidad() {
+    return this.proyectosService.listarAsignacionDisenadorTrazabilidad();
+  }
+
+  @UseGuards(JwtAuthGuard)
   @Patch(':id/asignacion-disenador')
   asignarDisenador(
     @Param('id', ParseIntPipe) id: number,
@@ -186,6 +192,45 @@ export class ProyectosController {
     @Body() body: { decision: 'aprobado' | 'rechazado'; comentario_jefe?: string; updated_by?: string },
   ) {
     return this.proyectosService.resolverCartaRemisoriaJefe(id, body || {});
+  }
+
+  @Post('publico/solicitud-correccion/:id/retie/cantidades')
+  declararCantidadesRetiePublico(
+    @Param('id', ParseIntPipe) id: number,
+    @Body()
+    body: {
+      codigo?: string;
+      documento?: string;
+      cantidades?: Record<string, number>;
+    },
+  ) {
+    return this.proyectosService.declararCantidadesRetiePublico(id, body || {});
+  }
+
+  @UseGuards(JwtAuthGuard)
+  @Get('interventor-asignacion/pendientes')
+  listarInterventorPendientesAsignacion() {
+    return this.proyectosService.listarInterventorPendientesAsignacion();
+  }
+
+  @UseGuards(JwtAuthGuard)
+  @Get('interventor-asignacion/trazabilidad')
+  listarInterventorTrazabilidadAsignacion() {
+    return this.proyectosService.listarInterventorTrazabilidadAsignacion();
+  }
+
+  @UseGuards(JwtAuthGuard)
+  @Patch(':id/interventor-asignacion')
+  asignarInterventor(
+    @Param('id', ParseIntPipe) id: number,
+    @Body() body: { interventor_usuario?: string; asignado_por?: string },
+    @Req() req: any,
+  ) {
+    const user = req?.user?.usuario || 'jefe';
+    return this.proyectosService.asignarInterventorProyecto(id, {
+      ...body,
+      asignado_por: body?.asignado_por || user,
+    });
   }
 
   @UseGuards(JwtAuthGuard)

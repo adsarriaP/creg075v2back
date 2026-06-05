@@ -466,7 +466,7 @@ export class ProyectosNotificacionesService {
         bodyHtml: buildNotificacionProcesoBody({
           mensaje: devuelto
             ? `En la revisión de <strong>diseño</strong> se devolvió: <strong>${etiquetas || 'documentación'}</strong>. En el portal de corrección solo podrá volver a cargar ${docs.length === 1 ? 'ese documento' : 'los documentos indicados'}.`
-            : 'La revisión de <strong>diseño</strong> fue aprobada. Si corresponde, cargue la carta remisoria al jefe de la unidad de PMT por el portal de corrección.',
+            : 'La revisión de <strong>diseño</strong> fue aprobada. Debe cargar la <strong>carta remisoria al jefe de la unidad de PMT</strong> y el <strong>comprobante de pago diseño</strong> por el portal de corrección.',
           codigo: ctx.codigo,
           nombre: ctx.nombre,
           detalle: observacion,
@@ -585,15 +585,15 @@ export class ProyectosNotificacionesService {
       if (prevCarta !== nextCarta && nextCarta) {
         if (nextCarta === 'pendiente_carga_solicitante') {
           await this.enviarSolicitante(ctx, {
-            subject: `[EMCALI] Cargue carta remisoria — ${ctx.codigo}`,
-            title: 'Debe cargar la carta remisoria',
+            subject: `[EMCALI] Cargue carta remisoria y comprobante de pago — ${ctx.codigo}`,
+            title: 'Debe cargar documentos para el jefe de proyectos',
             subtitle: 'NOTIFICACIÓN DE PROCESO',
             bodyHtml: buildNotificacionProcesoBody({
               mensaje:
-                'El diseño fue aprobado. Debe cargar la <strong>carta remisoria al jefe de la unidad de PMT</strong> por el portal de corrección de documentos.',
+                'El diseño fue aprobado. Debe cargar por el portal de corrección la <strong>carta remisoria al jefe de la unidad de PMT</strong> y el <strong>comprobante de pago diseño</strong>.',
               codigo: ctx.codigo,
               nombre: ctx.nombre,
-              accion: 'Carta remisoria — Pendiente de carga',
+              accion: 'Carta remisoria y comprobante — Pendiente de carga',
               link: this.linkCorreccionPortal(),
               linkTexto: 'Cargar documentos en el portal',
             }),
@@ -601,27 +601,31 @@ export class ProyectosNotificacionesService {
         } else if (nextCarta === 'pendiente_jefe') {
           const jefes = await this.destinatariosJefe();
           await this.enviarVarios(jefes, {
-            subject: `[EMCALI] Carta remisoria pendiente de aprobación — ${ctx.codigo}`,
-            title: 'Carta remisoria para revisión del jefe',
+            subject: `[EMCALI] Carta remisoria y comprobante pendientes de aprobación — ${ctx.codigo}`,
+            title: 'Documentos para revisión del jefe',
             subtitle: 'NOTIFICACIÓN INTERNA',
             bodyHtml: buildNotificacionProcesoBody({
               mensaje:
-                'El solicitante cargó la <strong>carta remisoria</strong>. Requiere su aprobación o rechazo en el menú «Cartas remisorias jefe».',
+                'El solicitante cargó la <strong>carta remisoria</strong> y el <strong>comprobante de pago diseño</strong>. Requiere su aprobación o rechazo en el menú «Asignación interventor».',
               codigo: ctx.codigo,
               nombre: ctx.nombre,
-              accion: 'Carta remisoria — Pendiente jefe de proyectos',
+              accion: 'Carta remisoria y comprobante — Pendiente asignación interventor',
+              link: this.getFrontBaseUrl()
+                ? `${this.getFrontBaseUrl()}/proyectos-asignacion-interventor`
+                : undefined,
+              linkTexto: 'Ir a asignación interventor',
             }),
           });
           await this.enviarSolicitante(ctx, {
-            subject: `[EMCALI] Carta remisoria en revisión — ${ctx.codigo}`,
-            title: 'Carta remisoria recibida',
+            subject: `[EMCALI] Documentos en revisión — ${ctx.codigo}`,
+            title: 'Carta remisoria y comprobante recibidos',
             subtitle: 'NOTIFICACIÓN DE PROCESO',
             bodyHtml: buildNotificacionProcesoBody({
               mensaje:
-                'Recibimos su <strong>carta remisoria</strong>. Está en revisión por el jefe de proyectos; le notificaremos el resultado.',
+                'Recibimos su <strong>carta remisoria</strong> y <strong>comprobante de pago diseño</strong>. Están en revisión para la asignación del interventor; le notificaremos el resultado.',
               codigo: ctx.codigo,
               nombre: ctx.nombre,
-              accion: 'Carta remisoria — En revisión',
+              accion: 'Carta remisoria y comprobante — En revisión',
               link: this.linkEstadoPortal(),
               linkTexto: 'Consultar estado',
             }),
@@ -750,19 +754,19 @@ export class ProyectosNotificacionesService {
       if (!ctx) return;
       const ok = decision === 'aprobado';
       await this.enviarSolicitante(ctx, {
-        subject: `[EMCALI] Carta remisoria ${ok ? 'aprobada' : 'rechazada'} — ${ctx.codigo}`,
-        title: ok ? 'Carta remisoria aprobada' : 'Carta remisoria rechazada',
+        subject: `[EMCALI] Documentos jefe ${ok ? 'aprobados' : 'rechazados'} — ${ctx.codigo}`,
+        title: ok ? 'Carta remisoria y comprobante aprobados' : 'Documentos rechazados por el jefe',
         subtitle: 'NOTIFICACIÓN DE PROCESO',
         bodyHtml: buildNotificacionProcesoBody({
           mensaje: ok
-            ? 'El jefe de proyectos <strong>aprobó su carta remisoria</strong>. El trámite continúa según el flujo del proyecto.'
-            : 'El jefe de proyectos <strong>rechazó su carta remisoria</strong>. Debe revisar las observaciones y volver a cargar el documento por el portal de corrección.',
+            ? 'Se <strong>aprobó la carta remisoria y el comprobante de pago diseño</strong>. El trámite continúa con la asignación del interventor.'
+            : 'Se <strong>rechazó la carta remisoria y/o el comprobante de pago diseño</strong>. Debe revisar las observaciones y volver a cargar ambos documentos por el portal de corrección.',
           codigo: ctx.codigo,
           nombre: ctx.nombre,
           detalle: comentario,
-          accion: `Carta remisoria — ${ok ? 'Aprobada' : 'Rechazada'}`,
+          accion: `Carta remisoria y comprobante — ${ok ? 'Aprobados' : 'Rechazados'}`,
           link: ok ? this.linkEstadoPortal() : this.linkCorreccionPortal(),
-          linkTexto: ok ? 'Consultar estado' : 'Volver a cargar carta',
+          linkTexto: ok ? 'Consultar estado' : 'Volver a cargar documentos',
         }),
       });
     });
@@ -809,7 +813,10 @@ export class ProyectosNotificacionesService {
     });
   }
 
-  notificarJefePendienteAsignacionDisenador(proyectoId: number): void {
+  notificarJefePendienteAsignacionDisenador(
+    proyectoId: number,
+    origen: 'solicitud' | 'factibilidad' = 'factibilidad',
+  ): void {
     this.safe(async () => {
       const ctx = await this.cargarProyecto(proyectoId);
       if (!ctx) return;
@@ -817,13 +824,16 @@ export class ProyectosNotificacionesService {
       const admins = await this.destinatariosAdmin();
       const destinos = [...new Set([...jefes, ...admins])];
       if (!destinos.length) return;
+      const mensajeSolicitud =
+        'La <strong>solicitud del servicio</strong> fue <strong>aprobada</strong> y el trámite pasó a la etapa de <strong>diseño</strong>. Debe <strong>asignar un diseñador</strong> desde el módulo «Asignación de diseñador» en el menú lateral.';
+      const mensajeFactibilidad =
+        'La <strong>documentación de la solicitud</strong> fue aprobada. Debe <strong>asignar un diseñador</strong> desde el módulo «Asignación de diseñador» en el menú lateral.';
       await this.enviarVarios(destinos, {
         subject: `[EMCALI] Asignar diseñador — ${ctx.codigo}`,
         title: 'Proyecto pendiente de asignación de diseñador',
         subtitle: 'NOTIFICACIÓN INTERNA — JEFE DE UNIDAD',
         bodyHtml: buildNotificacionProcesoBody({
-          mensaje:
-            'La <strong>documentación de la solicitud</strong> fue aprobada. Debe <strong>asignar un diseñador</strong> desde el módulo «Asignación de diseñador» en el menú lateral.',
+          mensaje: origen === 'solicitud' ? mensajeSolicitud : mensajeFactibilidad,
           codigo: ctx.codigo,
           nombre: ctx.nombre,
           accion: 'Asignación de diseñador — Pendiente',

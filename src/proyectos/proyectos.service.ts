@@ -19,6 +19,7 @@ const DOCUMENTOS_SOLO_SOLICITANTE_UPLOAD = new Set([
   'revision_doc_acta_levantada_terreno',
   'ejecucion_doc_acta_visita',
   'revision_doc_carta_remisoria',
+  'revision_doc_comprobante_pago_diseno',
 ]);
 
 @Injectable()
@@ -380,6 +381,224 @@ export class ProyectosService implements OnModuleInit {
     'revision_doc_solicitud_grandes_clientes',
   ]);
 
+  /** Carta remisoria y comprobante de pago diseño: carga del solicitante tras aprobar diseño. */
+  private static readonly TIPOS_DOC_CARTA_REMISORIA_JEFE = [
+    'revision_doc_carta_remisoria',
+    'revision_doc_comprobante_pago_diseno',
+  ] as const;
+
+  private esDocCartaRemisoriaJefePortal(safeTipo: string): boolean {
+    return (ProyectosService.TIPOS_DOC_CARTA_REMISORIA_JEFE as readonly string[]).includes(
+      safeTipo,
+    );
+  }
+
+  private cartaRemisoriaJefePermiteCargaPortal(crEst: string): boolean {
+    return crEst === 'pendiente_carga_solicitante' || crEst === 'rechazado';
+  }
+
+  private async cartaRemisoriaJefeDocumentosCompletos(
+    proyectoId: number,
+    cargadosDesde?: string | null,
+  ): Promise<boolean> {
+    for (const tipo of ProyectosService.TIPOS_DOC_CARTA_REMISORIA_JEFE) {
+      const params: unknown[] = [proyectoId, tipo];
+      let sql = `SELECT id FROM proyectos_creg075_documentos
+         WHERE proyecto_id = ? AND tipo_documento = ?`;
+      if (cargadosDesde) {
+        sql += ` AND created_at >= ?`;
+        params.push(cargadosDesde);
+      }
+      sql += ` ORDER BY id DESC LIMIT 1`;
+      const docs = await this.dataSource.query(sql, params);
+      if (!docs?.length) return false;
+    }
+    return true;
+  }
+
+  private async obtenerUltimosDocumentosCartaRemisoriaJefe(proyectoId: number) {
+    const out: Array<{
+      tipo: string;
+      etiqueta: string;
+      id: number;
+      nombre_original: string;
+      created_at: string | null;
+    }> = [];
+    for (const tipo of ProyectosService.TIPOS_DOC_CARTA_REMISORIA_JEFE) {
+      const rows = await this.dataSource.query(
+        `SELECT id, nombre_original, created_at
+         FROM proyectos_creg075_documentos
+         WHERE proyecto_id = ? AND tipo_documento = ?
+         ORDER BY id DESC LIMIT 1`,
+        [proyectoId, tipo],
+      );
+      if (!rows?.length) continue;
+      out.push({
+        tipo,
+        etiqueta: this.etiquetaDocumentoPublico(tipo),
+        id: Number(rows[0].id),
+        nombre_original: String(rows[0].nombre_original || tipo),
+        created_at: rows[0].created_at != null ? String(rows[0].created_at) : null,
+      });
+    }
+    return out;
+  }
+
+  private static readonly RETIE_CANTIDAD_KEYS = [
+    'transformadores',
+    'medidores',
+    'tc',
+    'tp',
+  ] as const;
+
+  private static readonly RETIE_PREFIJOS: Record<string, string> = {
+    transformadores: 'transformador',
+    medidores: 'medidor',
+    tc: 'tc',
+    tp: 'tp',
+  };
+
+  private esTipoDocRetie(safeTipo: string): boolean {
+    return /^retie_(transformador|medidor|tc|tp)_\d+$/i.test(String(safeTipo || ''));
+  }
+
+  private normalizarCantidadesRetie(raw: Record<string, unknown>) {
+    const n = (k: string) =>
+      Math.max(0, Math.floor(Number(raw?.[k] ?? 0) || 0));
+    return {
+      transformadores: n('transformadores'),
+      medidores: n('medidores'),
+      tc: n('tc'),
+      tp: n('tp'),
+    };
+  }
+
+  private buildTiposRetieDesdeCantidades(cantidades: Record<string, number>): string[] {
+    const tipos: string[] = [];
+    for (const key of ProyectosService.RETIE_CANTIDAD_KEYS) {
+      const pref = ProyectosService.RETIE_PREFIJOS[key];
+      const count = Math.max(0, Math.floor(Number(cantidades[key] ?? 0) || 0));
+      for (let i = 1; i <= count; i++) {
+        tipos.push(`retie_${pref}_${i}`);
+      }
+    }
+    return tipos;
+  }
+
+  private etiquetaRetieDocumento(tipo: string): string {
+    const m = String(tipo).match(/^retie_(transformador|medidor|tc|tp)_(\d+)$/i);
+    if (!m) return String(tipo).replace(/_/g, ' ');
+    const labels: Record<string, string> = {
+      transformador: 'Transformador',
+      medidor: 'Medidor',
+      tc: 'TC (transformador de corriente)',
+      tp: 'TP (transformador de potencial)',
+    };
+    return `${labels[m[1].toLowerCase()] || m[1]} #${m[2]}`;
+  }
+
+  private async listarUsuariosInterventor() {
+    const rows = await this.dataSource.query(
+      `SELECT u.usuario, u.nombre, u.correo
+       FROM usuarios u
+       INNER JOIN proyectos_roles_usuarios r ON BINARY r.usuario = BINARY u.usuario
+       WHERE LOWER(TRIM(r.rol)) = 'supervisor'
+       ORDER BY u.nombre ASC`,
+    );
+    return (rows || []).map((r: any) => ({
+      usuario: String(r.usuario || ''),
+      nombre: String(r.nombre || r.usuario || ''),
+      correo: String(r.correo || ''),
+    }));
+  }
+
+  private retiePuedeRecargarPortal(
+    tipo: string,
+    validaciones: Record<string, any>,
+  ): boolean {
+    const v = validaciones?.[tipo];
+    return String(v?.estado || '') === 'Desaprobado';
+  }
+
+  private calcularEstadoRetieWorkflow(rw: Record<string, any>): string {
+    const tipos = Array.isArray(rw.tipos_requeridos) ? rw.tipos_requeridos : [];
+    const val = rw.validaciones && typeof rw.validaciones === 'object' ? rw.validaciones : {};
+    if (!tipos.length) return 'pendiente_cantidades';
+    let cargados = 0;
+    let aprobados = 0;
+    let rechazados = 0;
+    for (const t of tipos) {
+      const safe = String(t).replace(/[^a-z0-9_]/gi, '').toLowerCase();
+      const st = String(val[safe]?.estado || '').trim();
+      if (st === 'Aprobado') {
+        aprobados++;
+        cargados++;
+      } else if (st === 'Desaprobado') {
+        rechazados++;
+      } else if (st === 'Pendiente' || st === 'Cargado') {
+        cargados++;
+      }
+    }
+    if (aprobados === tipos.length) return 'completo';
+    if (cargados >= tipos.length && rechazados === 0) return 'pendiente_revision';
+    if (rechazados > 0) return 'pendiente_carga';
+    return 'pendiente_carga';
+  }
+
+  private retiePortalPuedeSubirTipo(
+    rw: Record<string, any>,
+    safeTipo: string,
+    docsMap: Map<string, { created_at?: string }>,
+  ): boolean {
+    const tipos = (Array.isArray(rw.tipos_requeridos) ? rw.tipos_requeridos : []).map((t: string) =>
+      String(t).replace(/[^a-z0-9_]/gi, '').toLowerCase(),
+    );
+    if (!tipos.includes(safeTipo)) return false;
+    const val = rw.validaciones && typeof rw.validaciones === 'object' ? rw.validaciones : {};
+    if (this.retiePuedeRecargarPortal(safeTipo, val)) return true;
+    if (String(val[safeTipo]?.estado || '') === 'Aprobado') return false;
+    return !docsMap.has(safeTipo);
+  }
+
+  private aplicarValidacionRetieEnChecklist(
+    checklist: Record<string, any>,
+    tipo: string,
+    body: {
+      documento_id?: number;
+      estado: 'Aprobado' | 'Desaprobado';
+      observacion?: string;
+    },
+  ) {
+    const rw = checklist.retie_workflow && typeof checklist.retie_workflow === 'object'
+      ? { ...checklist.retie_workflow }
+      : {};
+    const val = rw.validaciones && typeof rw.validaciones === 'object' ? { ...rw.validaciones } : {};
+    const now = new Date().toISOString();
+    val[tipo] = {
+      documento_id: Number(body.documento_id || 0),
+      estado: body.estado,
+      observacion: String(body.observacion || '').trim(),
+      fecha: now,
+      tipo_documento: tipo,
+    };
+    const hist = Array.isArray(rw.historial) ? [...rw.historial] : [];
+    hist.push({
+      fecha: now,
+      accion: body.estado === 'Aprobado' ? 'retie_doc_aprobado' : 'retie_doc_rechazado',
+      tipo_documento: tipo,
+      observacion: String(body.observacion || '').trim() || undefined,
+    });
+    rw.validaciones = val;
+    rw.historial = hist;
+    rw.estado = this.calcularEstadoRetieWorkflow(rw);
+    rw.updated_at = now;
+    checklist.retie_workflow = rw;
+    checklist[`doc_validation__${tipo}`] = val[tipo];
+    checklist[`doc__${tipo}`] = body.estado === 'Aprobado' ? 1 : 0;
+    checklist[`doc_obs__${tipo}`] = String(body.observacion || '');
+    return checklist;
+  }
+
   private tipoPermitidoCorreccionPublica(safeTipo: string): boolean {
     return (
       ProyectosService.TIPOS_DOC_FACTIBILIDAD_SOLICITUD.has(safeTipo) ||
@@ -581,6 +800,7 @@ export class ProyectosService implements OnModuleInit {
   }
 
   private etiquetaDocumentoPublico(tipo: string): string {
+    if (this.esTipoDocRetie(tipo)) return this.etiquetaRetieDocumento(tipo);
     const m: Record<string, string> = {
       factibilidad_plano_diseno: 'Plano de diseño',
       factibilidad_presupuesto_diseno: 'Presupuesto de diseño',
@@ -590,6 +810,8 @@ export class ProyectosService implements OnModuleInit {
       solicitud_acreditacion_uso_especial: 'Documento que acredita uso especial',
       solicitud_formato_creg_e1: 'Formato solicitud de servicio público CREG E1',
       revision_doc_carta_remisoria: 'Carta remisoria al jefe de la unidad de PMT',
+      revision_doc_comprobante_pago_diseno: 'Comprobante de pago diseño',
+      // retie_* se resuelve con etiquetaRetieDocumento()
       revision_doc_autorizacion_ley_1581: 'Formato Ley 1581 tratamiento de datos',
       revision_doc_cedula_propietario: 'Copia cédula del propietario',
       revision_doc_cedula_matricula_disenador: 'Cédula, matrícula y vigencia del diseñador',
@@ -873,32 +1095,94 @@ export class ProyectosService implements OnModuleInit {
             String(x || '').toLowerCase().replace(/^\./, ''),
           )
         : extsDefault;
-      const docs = [
+      const activoCrj = crjEst === 'pendiente_carga_solicitante' || crjEst === 'rechazado';
+      const habilitadosCarta = new Set(habilitadosSet);
+      if (activoCrj) {
+        for (const t of ProyectosService.TIPOS_DOC_CARTA_REMISORIA_JEFE) {
+          if (crjEst === 'rechazado' || !docsMap.has(t)) {
+            habilitadosCarta.add(t);
+          }
+        }
+      }
+      const docs = ProyectosService.TIPOS_DOC_CARTA_REMISORIA_JEFE.map((tipo) =>
         this.portalItemDocumento(
-          'revision_doc_carta_remisoria',
+          tipo,
           docsMap,
-          habilitadosSet,
+          habilitadosCarta,
           extCarta.length ? extCarta : extsDefault,
           undefined,
           'revision_aprobacion',
         ),
-      ];
-      const activoCrj = crjEst === 'pendiente_carga_solicitante' || crjEst === 'rechazado';
+      );
       pushPaso({
         id: 'carta_remisoria',
         bloque: 'revision',
-        titulo: 'Carta remisoria',
+        titulo: 'Carta remisoria y comprobante de pago',
         descripcion:
           crjEst === 'rechazado'
-            ? 'La carta fue rechazada. Debe cargar una nueva versión.'
-            : 'Debe cargar la carta remisoria solicitada por EMCALI.',
+            ? 'Los documentos fueron rechazados. Debe cargar nuevamente la carta remisoria y el comprobante de pago diseño.'
+            : 'Debe cargar la carta remisoria al jefe de la unidad de PMT y el comprobante de pago diseño.',
         estado_paso: activoCrj
           ? this.estadoPasoPortal(docs, true)
           : crjEst === 'aprobado' || crjEst === 'pendiente_jefe'
             ? 'en_espera_revision'
             : 'completado',
         documentos: docs,
-        ayuda: 'Una vez cargada la carta, el equipo de EMCALI continuará la revisión.',
+        ayuda: 'Debe cargar ambos documentos. Una vez completos, se revisarán en el módulo de asignación de interventor.',
+      });
+    }
+
+    const rw = revCk?.retie_workflow || {};
+    const intAsig = revCk?.interventor_asignacion || {};
+    const intOk = String(intAsig?.estado || '').trim() === 'asignado';
+    if (intOk || String(rw?.estado || '').trim()) {
+      const extRetie = ['pdf', 'jpg', 'jpeg', 'png', 'awd'];
+      const valRetie =
+        rw.validaciones && typeof rw.validaciones === 'object' ? rw.validaciones : {};
+      const tiposReq = Array.isArray(rw.tipos_requeridos) ? rw.tipos_requeridos : [];
+      const rwEst = this.calcularEstadoRetieWorkflow(rw);
+      const habilitadosRetie = new Set<string>();
+      if (rwEst === 'pendiente_carga' || rwEst === 'pendiente_revision') {
+        for (const t of tiposReq) {
+          const safe = String(t).replace(/[^a-z0-9_]/gi, '').toLowerCase();
+          if (!docsMap.has(safe) || this.retiePuedeRecargarPortal(safe, valRetie)) {
+            habilitadosRetie.add(safe);
+          }
+        }
+      }
+      const docsRetie = tiposReq.map((tipoRaw: string) => {
+        const safe = String(tipoRaw).replace(/[^a-z0-9_]/gi, '').toLowerCase();
+        return this.portalItemDocumento(
+          safe,
+          docsMap,
+          habilitadosRetie,
+          extRetie,
+          valRetie[safe],
+          'revision_aprobacion',
+        );
+      });
+      const activoRetie =
+        rwEst === 'pendiente_cantidades' ||
+        rwEst === 'pendiente_carga' ||
+        docsRetie.some((d) => d.puede_cargar);
+      pushPaso({
+        id: 'retie_documentos',
+        bloque: 'revision',
+        titulo: 'Documentación RETIE',
+        descripcion:
+          rwEst === 'pendiente_cantidades'
+            ? 'Indique cuántos transformadores, medidores, TC y TP debe cargar. Luego suba un archivo por cada equipo.'
+            : 'Cargue la documentación RETIE de cada transformador, medidor, TC y TP declarados.',
+        estado_paso: activoRetie
+          ? this.estadoPasoPortal(docsRetie, true)
+          : rwEst === 'completo'
+            ? 'completado'
+            : rwEst === 'pendiente_revision'
+              ? 'en_espera_revision'
+              : 'pendiente',
+        documentos: docsRetie,
+        ayuda:
+          'Declare las cantidades en el formulario RETIE y cargue un soporte por cada equipo. No hay límite en las cantidades.',
       });
     }
 
@@ -1631,6 +1915,7 @@ export class ProyectosService implements OnModuleInit {
       if (decision === 'Aprobado') {
         await this.generarDocumentoSolicitudCregE1(id);
         await this.habilitarPortalCargaDisenoTrasAprobacionSolicitud(id);
+        await this.procesarPendienteAsignacionDisenador(id, { origen: 'solicitud' });
       }
       this.notificaciones.notificarSolicitudDecision(
         id,
@@ -1746,7 +2031,7 @@ export class ProyectosService implements OnModuleInit {
           docsDevueltos,
         );
       } else {
-        await this.procesarPostAprobacionFactibilidadDocumental(id);
+        await this.procesarPendienteAsignacionDisenador(id, { origen: 'factibilidad' });
       }
     }
 
@@ -1841,11 +2126,39 @@ export class ProyectosService implements OnModuleInit {
     );
   }
 
-  private async procesarPostAprobacionFactibilidadDocumental(proyectoId: number) {
-    const disenadores = await this.listarUsuariosDisenador();
+  private async procesarPendienteAsignacionDisenador(
+    proyectoId: number,
+    opts: { origen: 'solicitud' | 'factibilidad' },
+  ) {
     const ck = await this.leerRevisionChecklist(proyectoId);
     const prev = ck.disenador_asignacion || {};
+    const estadoPrev = String(prev.estado || '').trim();
+
+    if (estadoPrev === 'asignado') {
+      if (opts.origen === 'factibilidad') {
+        this.notificaciones.notificarFactibilidadDecision(proyectoId, 'Aprobado');
+      }
+      return;
+    }
+    if (estadoPrev === 'pendiente') {
+      if (opts.origen === 'factibilidad') {
+        this.notificaciones.notificarFactibilidadDecision(proyectoId, 'Aprobado');
+      }
+      return;
+    }
+
+    const disenadores = await this.listarUsuariosDisenador();
     const historial = Array.isArray(prev.historial) ? [...prev.historial] : [];
+    const detalleEntrada =
+      opts.origen === 'solicitud'
+        ? 'Solicitud del servicio aprobada — pendiente asignación de diseñador'
+        : 'Documentación de solicitud aprobada — pendiente asignación de diseñador';
+    historial.push({
+      fecha: new Date().toISOString(),
+      accion: 'pendiente_asignacion',
+      origen: opts.origen,
+      detalle: detalleEntrada,
+    });
 
     if (!disenadores.length) {
       await this.dataSource.query(
@@ -1854,23 +2167,34 @@ export class ProyectosService implements OnModuleInit {
       );
       ck.disenador_asignacion = {
         estado: 'pendiente',
+        origen: opts.origen,
         motivo: 'No hay usuarios con rol disenador en el sistema',
         historial,
       };
       await this.guardarRevisionChecklist(proyectoId, ck);
-      this.notificaciones.notificarFactibilidadDecision(proyectoId, 'Aprobado');
-      this.notificaciones.notificarJefePendienteAsignacionDisenador(proyectoId);
+      if (opts.origen === 'factibilidad') {
+        this.notificaciones.notificarFactibilidadDecision(proyectoId, 'Aprobado');
+      }
+      this.notificaciones.notificarJefePendienteAsignacionDisenador(proyectoId, opts.origen);
       return;
     }
 
     if (disenadores.length === 1) {
+      ck.disenador_asignacion = {
+        ...prev,
+        origen: opts.origen,
+        historial,
+      };
+      await this.guardarRevisionChecklist(proyectoId, ck);
       await this.asignarDisenadorInterno(
         proyectoId,
         disenadores[0].usuario,
         'sistema',
         true,
       );
-      this.notificaciones.notificarFactibilidadDecision(proyectoId, 'Aprobado');
+      if (opts.origen === 'factibilidad') {
+        this.notificaciones.notificarFactibilidadDecision(proyectoId, 'Aprobado');
+      }
       return;
     }
 
@@ -1880,6 +2204,7 @@ export class ProyectosService implements OnModuleInit {
     );
     ck.disenador_asignacion = {
       estado: 'pendiente',
+      origen: opts.origen,
       disenador_usuario: null,
       disenador_nombre: null,
       asignado_at: null,
@@ -1888,8 +2213,10 @@ export class ProyectosService implements OnModuleInit {
       historial,
     };
     await this.guardarRevisionChecklist(proyectoId, ck);
-    this.notificaciones.notificarFactibilidadDecision(proyectoId, 'Aprobado');
-    this.notificaciones.notificarJefePendienteAsignacionDisenador(proyectoId);
+    if (opts.origen === 'factibilidad') {
+      this.notificaciones.notificarFactibilidadDecision(proyectoId, 'Aprobado');
+    }
+    this.notificaciones.notificarJefePendienteAsignacionDisenador(proyectoId, opts.origen);
   }
 
   private async asignarDisenadorInterno(
@@ -1919,6 +2246,7 @@ export class ProyectosService implements OnModuleInit {
 
     ck.disenador_asignacion = {
       estado: 'asignado',
+      origen: prev.origen || null,
       disenador_usuario: match.usuario,
       disenador_nombre: match.nombre,
       asignado_at: new Date().toISOString(),
@@ -1964,6 +2292,51 @@ export class ProyectosService implements OnModuleInit {
         asignacion_actual: asignacion,
       };
     });
+  }
+
+  async listarAsignacionDisenadorTrazabilidad() {
+    const rows = await this.dataSource.query(
+      `SELECT p.id, p.codigo, p.nombre, p.municipio, p.estado_global, r.checklist_json,
+              r.updated_at AS revision_updated_at
+       FROM proyectos_creg075 p
+       INNER JOIN proyectos_creg075_revision_aprobacion r ON r.proyecto_id = p.id
+       WHERE r.checklist_json IS NOT NULL AND TRIM(COALESCE(r.checklist_json, '')) NOT IN ('', '{}')
+       ORDER BY COALESCE(r.updated_at, p.updated_at) DESC`,
+    );
+    const out: Array<{
+      proyecto_id: number;
+      codigo: string;
+      nombre: string;
+      municipio: string | null;
+      estado_global: string | null;
+      disenador_asignacion: Record<string, any>;
+      revision_updated_at: string | null;
+    }> = [];
+    for (const row of rows || []) {
+      let ck: Record<string, any> = {};
+      try {
+        const raw = row.checklist_json;
+        ck = typeof raw === 'string' ? JSON.parse(raw || '{}') : raw || {};
+      } catch {
+        continue;
+      }
+      const da = ck?.disenador_asignacion;
+      if (!da || typeof da !== 'object') continue;
+      const st = String(da.estado || '').trim();
+      const hasHist = Array.isArray(da.historial) && da.historial.length > 0;
+      if (!st && !hasHist) continue;
+      out.push({
+        proyecto_id: Number(row.id),
+        codigo: String(row.codigo || ''),
+        nombre: String(row.nombre || ''),
+        municipio: row.municipio != null ? String(row.municipio) : null,
+        estado_global: row.estado_global != null ? String(row.estado_global) : null,
+        disenador_asignacion: da,
+        revision_updated_at:
+          row.revision_updated_at != null ? String(row.revision_updated_at) : null,
+      });
+    }
+    return out;
   }
 
   async asignarDisenadorProyecto(
@@ -2192,6 +2565,13 @@ export class ProyectosService implements OnModuleInit {
       nombre: string;
       estado_global: string | null;
       documento_cargado_at: string | null;
+      documentos: Array<{
+        tipo: string;
+        etiqueta: string;
+        id: number;
+        nombre_original: string;
+        created_at: string | null;
+      }>;
     }> = [];
     for (const row of rows || []) {
       let ck: Record<string, any> = {};
@@ -2203,12 +2583,14 @@ export class ProyectosService implements OnModuleInit {
       }
       const cr = ck?.carta_remisoria_jefe;
       if (!cr || String(cr?.estado || '').trim() !== 'pendiente_jefe') continue;
+      const documentos = await this.obtenerUltimosDocumentosCartaRemisoriaJefe(Number(row.id));
       out.push({
         proyecto_id: Number(row.id),
         codigo: String(row.codigo || ''),
         nombre: String(row.nombre || ''),
         estado_global: row.estado_global != null ? String(row.estado_global) : null,
         documento_cargado_at: cr.documento_cargado_at != null ? String(cr.documento_cargado_at) : null,
+        documentos,
       });
     }
     return out;
@@ -2228,6 +2610,13 @@ export class ProyectosService implements OnModuleInit {
       nombre: string;
       estado_global: string | null;
       carta_remisoria_jefe: Record<string, any>;
+      documentos: Array<{
+        tipo: string;
+        etiqueta: string;
+        id: number;
+        nombre_original: string;
+        created_at: string | null;
+      }>;
       revision_updated_at: string | null;
     }> = [];
     for (const row of rows || []) {
@@ -2249,6 +2638,7 @@ export class ProyectosService implements OnModuleInit {
         nombre: String(row.nombre || ''),
         estado_global: row.estado_global != null ? String(row.estado_global) : null,
         carta_remisoria_jefe: cr,
+        documentos: await this.obtenerUltimosDocumentosCartaRemisoriaJefe(Number(row.id)),
         revision_updated_at: row.revision_updated_at != null ? String(row.revision_updated_at) : null,
       });
     }
@@ -2297,8 +2687,34 @@ export class ProyectosService implements OnModuleInit {
       comentario_jefe: String(body?.comentario_jefe || '').trim() || null,
       resuelto_jefe_por: String(body?.updated_by || 'jefe').trim() || 'jefe',
       historial: hist,
+      ...(decision === 'rechazado'
+        ? {
+            recarga_requerida_desde: now,
+            carta_cargada_at: null,
+            comprobante_pago_cargado_at: null,
+            documento_cargado_at: null,
+          }
+        : {}),
     };
-    const next = { ...ck, carta_remisoria_jefe };
+    const next: Record<string, any> = { ...ck, carta_remisoria_jefe };
+    if (decision === 'aprobado') {
+      const prevInt = ck?.interventor_asignacion || {};
+      const histInt = Array.isArray(prevInt.historial) ? [...prevInt.historial] : [];
+      histInt.push({
+        fecha: now,
+        accion: 'carta_aprobada_pendiente_interventor',
+        detalle: 'Carta y comprobante aprobados — pendiente asignación de interventor',
+      });
+      next.interventor_asignacion = {
+        ...prevInt,
+        estado: 'pendiente',
+        interventor_usuario: null,
+        interventor_nombre: null,
+        asignado_at: null,
+        asignado_por: null,
+        historial: histInt,
+      };
+    }
     const resultado = await this.updateSingleRow('proyectos_creg075_revision_aprobacion', 'proyecto_id = ?', [proyectoId], {
       checklist_json: JSON.stringify(next),
       updated_by: body.updated_by || 'jefe',
@@ -2309,6 +2725,212 @@ export class ProyectosService implements OnModuleInit {
       String(body?.comentario_jefe || '').trim() || undefined,
     );
     return resultado;
+  }
+
+  async listarInterventorPendientesAsignacion() {
+    const rows = await this.dataSource.query(
+      `SELECT p.id AS proyecto_id, p.codigo, p.nombre, p.municipio, p.estado_global, r.checklist_json
+       FROM proyectos_creg075 p
+       INNER JOIN proyectos_creg075_revision_aprobacion r ON r.proyecto_id = p.id
+       WHERE r.checklist_json IS NOT NULL AND TRIM(COALESCE(r.checklist_json, '')) NOT IN ('', '{}')`,
+    );
+    const interventores = await this.listarUsuariosInterventor();
+    const out: Array<Record<string, any>> = [];
+    for (const row of rows || []) {
+      const ck = this.parseChecklistJson(row.checklist_json);
+      const cr = ck?.carta_remisoria_jefe || {};
+      const ia = ck?.interventor_asignacion || {};
+      if (String(cr?.estado || '') !== 'aprobado') continue;
+      if (String(ia?.estado || '') === 'asignado') continue;
+      out.push({
+        proyecto_id: Number(row.proyecto_id),
+        codigo: String(row.codigo || ''),
+        nombre: String(row.nombre || ''),
+        municipio: row.municipio != null ? String(row.municipio) : null,
+        estado_global: row.estado_global != null ? String(row.estado_global) : null,
+        interventores_disponibles: interventores,
+        asignacion_actual: ia,
+      });
+    }
+    return out;
+  }
+
+  async asignarInterventorProyecto(
+    proyectoId: number,
+    body: { interventor_usuario?: string; asignado_por?: string },
+  ) {
+    const usuario = String(body?.interventor_usuario || '').trim();
+    if (!usuario) {
+      throw new BadRequestException('Debe indicar el interventor a asignar.');
+    }
+    const interventores = await this.listarUsuariosInterventor();
+    const match = interventores.find(
+      (d) => String(d.usuario).toLowerCase() === usuario.toLowerCase(),
+    );
+    if (!match) {
+      throw new BadRequestException('El usuario seleccionado no tiene rol de supervisor (interventor).');
+    }
+    const rows = await this.dataSource.query(
+      `SELECT checklist_json FROM proyectos_creg075_revision_aprobacion WHERE proyecto_id = ? LIMIT 1`,
+      [proyectoId],
+    );
+    if (!rows?.length) throw new BadRequestException('Proyecto sin revisión.');
+    const ck = this.parseChecklistJson(rows[0].checklist_json);
+    const cr = ck?.carta_remisoria_jefe || {};
+    if (String(cr?.estado || '') !== 'aprobado') {
+      throw new BadRequestException('La carta remisoria debe estar aprobada antes de asignar interventor.');
+    }
+    const prev = ck?.interventor_asignacion || {};
+    const hist = Array.isArray(prev.historial) ? [...prev.historial] : [];
+    const now = new Date().toISOString();
+    hist.push({
+      fecha: now,
+      accion: 'asignacion_interventor',
+      interventor_usuario: match.usuario,
+      interventor_nombre: match.nombre,
+      asignado_por: String(body?.asignado_por || 'jefe'),
+    });
+    ck.interventor_asignacion = {
+      estado: 'asignado',
+      interventor_usuario: match.usuario,
+      interventor_nombre: match.nombre,
+      asignado_at: now,
+      asignado_por: String(body?.asignado_por || 'jefe'),
+      historial: hist,
+    };
+    ck.retie_workflow = {
+      estado: 'pendiente_cantidades',
+      cantidades: { transformadores: 0, medidores: 0, tc: 0, tp: 0 },
+      tipos_requeridos: [],
+      validaciones: {},
+      historial: [
+        {
+          fecha: now,
+          accion: 'habilitacion_retie',
+          detalle: `Interventor ${match.nombre} asignado — el solicitante debe declarar equipos RETIE`,
+        },
+      ],
+    };
+    await this.updateSingleRow('proyectos_creg075_revision_aprobacion', 'proyecto_id = ?', [proyectoId], {
+      checklist_json: JSON.stringify(ck),
+      updated_by: body?.asignado_por || 'jefe',
+    });
+    return {
+      ok: true,
+      mensaje: `Interventor ${match.nombre} asignado. Se habilitó la carga RETIE en el portal del solicitante.`,
+    };
+  }
+
+  async declararCantidadesRetiePublico(
+    proyectoId: number,
+    body: { codigo?: string; documento?: string; cantidades?: Record<string, number> },
+  ) {
+    const codigo = String(body?.codigo || '').trim();
+    const documento = String(body?.documento || '').trim();
+    if (!codigo || !documento) {
+      throw new BadRequestException('Debe enviar codigo y documento.');
+    }
+    await this.validarAccesoCorreccionProyecto(proyectoId, codigo, documento);
+    const rows = await this.dataSource.query(
+      `SELECT checklist_json FROM proyectos_creg075_revision_aprobacion WHERE proyecto_id = ? LIMIT 1`,
+      [proyectoId],
+    );
+    const ck = this.parseChecklistJson(rows?.[0]?.checklist_json);
+    const ia = ck?.interventor_asignacion || {};
+    if (String(ia?.estado || '') !== 'asignado') {
+      throw new BadRequestException('Aún no hay interventor asignado para este proyecto.');
+    }
+    const cantidades = this.normalizarCantidadesRetie(body?.cantidades || {});
+    const total =
+      cantidades.transformadores +
+      cantidades.medidores +
+      cantidades.tc +
+      cantidades.tp;
+    if (total <= 0) {
+      throw new BadRequestException(
+        'Indique al menos un equipo (transformador, medidor, TC o TP).',
+      );
+    }
+    const tipos = this.buildTiposRetieDesdeCantidades(cantidades);
+    const prevRw = ck?.retie_workflow || {};
+    const hist = Array.isArray(prevRw.historial) ? [...prevRw.historial] : [];
+    const now = new Date().toISOString();
+    hist.push({
+      fecha: now,
+      accion: 'cantidades_declaradas',
+      cantidades,
+      total_equipos: total,
+    });
+    ck.retie_workflow = {
+      ...prevRw,
+      estado: 'pendiente_carga',
+      cantidades,
+      cantidades_declaradas_at: now,
+      tipos_requeridos: tipos,
+      validaciones: prevRw.validaciones || {},
+      historial: hist,
+    };
+    await this.updateSingleRow('proyectos_creg075_revision_aprobacion', 'proyecto_id = ?', [proyectoId], {
+      checklist_json: JSON.stringify(ck),
+      updated_by: 'portal',
+    });
+    return {
+      ok: true,
+      mensaje: `Se habilitaron ${tipos.length} cargas de documentación RETIE.`,
+      tipos_requeridos: tipos,
+    };
+  }
+
+  async listarInterventorTrazabilidadAsignacion() {
+    const rows = await this.dataSource.query(
+      `SELECT p.id, p.codigo, p.nombre, p.municipio, p.estado_global, r.checklist_json,
+              r.updated_at AS revision_updated_at
+       FROM proyectos_creg075 p
+       INNER JOIN proyectos_creg075_revision_aprobacion r ON r.proyecto_id = p.id
+       WHERE r.checklist_json IS NOT NULL AND TRIM(COALESCE(r.checklist_json, '')) NOT IN ('', '{}')
+       ORDER BY COALESCE(r.updated_at, p.updated_at) DESC`,
+    );
+    const out: Array<Record<string, any>> = [];
+    for (const row of rows || []) {
+      const ck = this.parseChecklistJson(row.checklist_json);
+      const ia = ck?.interventor_asignacion;
+      if (!ia || typeof ia !== 'object') continue;
+      const st = String(ia.estado || '').trim();
+      const hasHist = Array.isArray(ia.historial) && ia.historial.length > 0;
+      if (!st && !hasHist) continue;
+      out.push({
+        proyecto_id: Number(row.id),
+        codigo: String(row.codigo || ''),
+        nombre: String(row.nombre || ''),
+        municipio: row.municipio != null ? String(row.municipio) : null,
+        estado_global: row.estado_global != null ? String(row.estado_global) : null,
+        interventor_asignacion: ia,
+        retie_workflow: ck?.retie_workflow || null,
+        revision_updated_at: row.revision_updated_at != null ? String(row.revision_updated_at) : null,
+      });
+    }
+    return out;
+  }
+
+  private async validarAccesoCorreccionProyecto(
+    proyectoId: number,
+    codigo: string,
+    documento: string,
+  ) {
+    const proyectoRows = await this.dataSource.query(
+      `SELECT id, codigo FROM proyectos_creg075 WHERE id = ? AND BINARY codigo = BINARY ? LIMIT 1`,
+      [proyectoId, codigo],
+    );
+    if (!proyectoRows?.length) throw new BadRequestException('Proyecto no valido.');
+    const etapaSolRows = await this.dataSource.query(
+      `SELECT observaciones FROM proyectos_creg075_etapas WHERE proyecto_id = ? AND etapa_key = 'solicitud_servicio' LIMIT 1`,
+      [proyectoId],
+    );
+    const { formulario } = this.parseSolicitudPayload(etapaSolRows?.[0]?.observaciones || null);
+    const docStored = String(formulario?.documento_solicitante || '').trim();
+    if (!docStored || docStored !== documento) {
+      throw new BadRequestException('El documento no coincide con la solicitud.');
+    }
   }
 
   async actualizarEjecucionObras(id: number, body: any) {
@@ -2487,6 +3109,39 @@ export class ProyectosService implements OnModuleInit {
       throw new BadRequestException(
         'Debe indicar la observacion al desaprobar un documento.',
       );
+    }
+
+    if (this.esTipoDocRetie(tipo)) {
+      const rows = await this.dataSource.query(
+        `SELECT checklist_json FROM proyectos_creg075_revision_aprobacion WHERE proyecto_id = ? LIMIT 1`,
+        [proyectoId],
+      );
+      if (!rows?.length) throw new BadRequestException('Proyecto sin revision.');
+      let checklist = this.parseChecklistJson(rows[0].checklist_json);
+      const rw = checklist?.retie_workflow || {};
+      const tiposReq = (Array.isArray(rw.tipos_requeridos) ? rw.tipos_requeridos : []).map((t: string) =>
+        String(t).replace(/[^a-z0-9_]/gi, '').toLowerCase(),
+      );
+      if (!tiposReq.includes(tipo)) {
+        throw new BadRequestException('Este documento RETIE no pertenece al proyecto.');
+      }
+      checklist = this.aplicarValidacionRetieEnChecklist(checklist, tipo, {
+        documento_id: body.documento_id,
+        estado: body.estado,
+        observacion: body.observacion,
+      });
+      await this.updateSingleRow('proyectos_creg075_revision_aprobacion', 'proyecto_id = ?', [proyectoId], {
+        checklist_json: JSON.stringify(checklist),
+        updated_by: 'sistema',
+      });
+      if (body.estado === 'Desaprobado') {
+        this.notificaciones.notificarSupervisionDocumentoRechazado(
+          proyectoId,
+          this.etiquetaRetieDocumento(tipo),
+          String(body.observacion || '').trim(),
+        );
+      }
+      return { updated: true, ambito: 'retie' };
     }
 
     if (ProyectosService.TIPOS_DOC_FACTIBILIDAD_SOLICITUD.has(tipo)) {
@@ -2719,19 +3374,21 @@ export class ProyectosService implements OnModuleInit {
     }
     const crjAcceso = revCkAcceso?.carta_remisoria_jefe || {};
     const crjEst = String(crjAcceso?.estado || '').trim();
-    if (crjEst === 'pendiente_carga_solicitante' || crjEst === 'rechazado') {
+    if (this.cartaRemisoriaJefePermiteCargaPortal(crjEst)) {
       const extCarta = Array.isArray(crjAcceso.extensiones_carga)
         ? crjAcceso.extensiones_carga.map((x: any) => String(x || '').toLowerCase().replace(/^\./, ''))
         : ['pdf', 'jpg', 'jpeg', 'png'];
-      documentos_habilitados = [
-        ...documentos_habilitados,
-        {
-          tipo: 'revision_doc_carta_remisoria',
-          etiqueta: this.etiquetaDocumentoPublico('revision_doc_carta_remisoria'),
+      const existentes = new Set(documentos_habilitados.map((d: { tipo: string }) => d.tipo));
+      for (const tipo of ProyectosService.TIPOS_DOC_CARTA_REMISORIA_JEFE) {
+        if (existentes.has(tipo)) continue;
+        documentos_habilitados.push({
+          tipo,
+          etiqueta: this.etiquetaDocumentoPublico(tipo),
           etapa_key: 'revision_aprobacion',
           extensiones: extCarta.length ? extCarta : ['pdf', 'jpg', 'jpeg', 'png'],
-        },
-      ];
+        });
+        existentes.add(tipo);
+      }
     }
 
     const supCorr = revCkAcceso?.supervision_correccion || {};
@@ -2787,6 +3444,30 @@ export class ProyectosService implements OnModuleInit {
           extensiones: extsGc.length ? extsGc : ['pdf', 'jpg', 'jpeg', 'png', 'awd'],
         });
         existentes.add(safe);
+      }
+    }
+
+    const iaAcc = revCkAcceso?.interventor_asignacion || {};
+    const rwAcc = revCkAcceso?.retie_workflow || {};
+    const intAsignadoAcc = String(iaAcc?.estado || '').trim() === 'asignado';
+    const rwEstAcc = intAsignadoAcc ? this.calcularEstadoRetieWorkflow(rwAcc) : '';
+    if (intAsignadoAcc && (rwEstAcc === 'pendiente_carga' || rwEstAcc === 'pendiente_revision')) {
+      const extRetie = ['pdf', 'jpg', 'jpeg', 'png', 'awd'];
+      const valRetieAcc =
+        rwAcc.validaciones && typeof rwAcc.validaciones === 'object' ? rwAcc.validaciones : {};
+      const tiposRetie = Array.isArray(rwAcc.tipos_requeridos) ? rwAcc.tipos_requeridos : [];
+      const existentesRetie = new Set(documentos_habilitados.map((d: { tipo: string }) => d.tipo));
+      for (const tipoRaw of tiposRetie) {
+        const safe = String(tipoRaw || '').replace(/[^a-z0-9_]/gi, '').toLowerCase();
+        if (!this.retiePortalPuedeSubirTipo(rwAcc, safe, docsMap)) continue;
+        if (existentesRetie.has(safe)) continue;
+        documentos_habilitados.push({
+          tipo: safe,
+          etiqueta: this.etiquetaDocumentoPublico(safe),
+          etapa_key: 'revision_aprobacion',
+          extensiones: extRetie,
+        });
+        existentesRetie.add(safe);
       }
     }
 
@@ -2893,7 +3574,25 @@ export class ProyectosService implements OnModuleInit {
       trazabilidad,
     });
     const tieneAccionPendiente =
-      solicitudDevuelta || documentos_habilitados.length > 0;
+      solicitudDevuelta ||
+      documentos_habilitados.length > 0 ||
+      (intAsignadoAcc && rwEstAcc === 'pendiente_cantidades');
+
+    const retiePortal = intAsignadoAcc
+      ? {
+          activo: true,
+          pendiente_cantidades: rwEstAcc === 'pendiente_cantidades',
+          estado: rwEstAcc || 'pendiente_cantidades',
+          cantidades: rwAcc.cantidades || {
+            transformadores: 0,
+            medidores: 0,
+            tc: 0,
+            tp: 0,
+          },
+          tipos_requeridos: Array.isArray(rwAcc.tipos_requeridos) ? rwAcc.tipos_requeridos : [],
+          interventor_nombre: iaAcc.interventor_nombre || iaAcc.interventor_usuario || null,
+        }
+      : null;
 
     return {
       proyecto: {
@@ -2916,6 +3615,7 @@ export class ProyectosService implements OnModuleInit {
       trazabilidad,
       instruccion_modal,
       documentos_habilitados,
+      retie_portal: retiePortal,
       motivo_correccion: documentos_habilitados.length
         ? documentos_habilitados.some((d: { tipo: string }) =>
             ProyectosService.TIPOS_DOC_DISENO_PORTAL.has(d.tipo),
@@ -2925,11 +3625,13 @@ export class ProyectosService implements OnModuleInit {
                 ProyectosService.TIPOS_DOC_GRANDES_CLIENTES_PORTAL.has(d.tipo),
               )
             ? 'documentos_grandes_clientes'
-            : documentos_habilitados.some((d: { tipo: string }) =>
-                  String(d.tipo).startsWith('revision_doc_'),
-                )
-              ? 'documentos_supervision'
-              : 'documentos_factibilidad'
+            : documentos_habilitados.some((d: { tipo: string }) => /^retie_/.test(d.tipo))
+              ? 'documentos_retie'
+              : documentos_habilitados.some((d: { tipo: string }) =>
+                    String(d.tipo).startsWith('revision_doc_'),
+                  )
+                ? 'documentos_supervision'
+                : 'documentos_factibilidad'
         : solicitudDevuelta
           ? 'solicitud_datos'
           : null,
@@ -3007,9 +3709,9 @@ export class ProyectosService implements OnModuleInit {
     }
     const crPub = revCkPub?.carta_remisoria_jefe || {};
     const crEstPub = String(crPub?.estado || '').trim();
-    const cartaPuedeSubirSolicitante =
-      safeTipo === 'revision_doc_carta_remisoria' &&
-      (crEstPub === 'pendiente_carga_solicitante' || crEstPub === 'rechazado');
+    const cartaJefePuedeSubir =
+      this.esDocCartaRemisoriaJefePortal(safeTipo) &&
+      this.cartaRemisoriaJefePermiteCargaPortal(crEstPub);
     const gcPub = revCkPub?.grandes_clientes_workflow || {};
     const gcEstadoPub = String(gcPub?.estado || '').trim();
     const gcPuedeSubirSolicitante =
@@ -3023,11 +3725,17 @@ export class ProyectosService implements OnModuleInit {
     const supCorrPub = revCkPub?.supervision_correccion || {};
     const supervisionPuedeSubir =
       safeTipo.startsWith('revision_doc_') &&
-      safeTipo !== 'revision_doc_carta_remisoria' &&
+      !this.esDocCartaRemisoriaJefePortal(safeTipo) &&
       Boolean(supCorrPub?.activo) &&
       (supCorrPub.required_doc_types || [])
         .map((t: string) => String(t).replace(/[^a-z0-9_]/gi, '').toLowerCase())
         .includes(safeTipo);
+    const rwPub = revCkPub?.retie_workflow || {};
+    const docsMapPub = await this.mapDocumentosProyectoPortal(proyectoId);
+    const retiePuedeSubir =
+      this.esTipoDocRetie(safeTipo) &&
+      String(revCkPub?.interventor_asignacion?.estado || '') === 'asignado' &&
+      this.retiePortalPuedeSubirTipo(rwPub, safeTipo, docsMapPub);
 
     let allowed = false;
     let allowedExts: string[] = [];
@@ -3066,7 +3774,7 @@ export class ProyectosService implements OnModuleInit {
             : ['pdf', 'png', 'jpg', 'jpeg', 'awd'];
       }
     }
-    if (!allowed && cartaPuedeSubirSolicitante) {
+    if (!allowed && cartaJefePuedeSubir) {
       allowed = true;
       allowedExts = Array.isArray(crPub.extensiones_carga)
         ? crPub.extensiones_carga.map((x: any) => String(x || '').toLowerCase().replace(/^\./, ''))
@@ -3087,6 +3795,10 @@ export class ProyectosService implements OnModuleInit {
             String(x || '').toLowerCase().replace(/^\./, ''),
           )
         : ['pdf', 'png', 'jpg', 'jpeg', 'awd'];
+    }
+    if (!allowed && retiePuedeSubir) {
+      allowed = true;
+      allowedExts = ['pdf', 'png', 'jpg', 'jpeg', 'awd'];
     }
     if (!allowed) {
       throw new BadRequestException(
@@ -3207,25 +3919,88 @@ export class ProyectosService implements OnModuleInit {
       }
     }
 
-    if (cartaPuedeSubirSolicitante) {
+    if (cartaJefePuedeSubir) {
+      const nowCarta = new Date().toISOString();
       const hist = Array.isArray(crPub.historial) ? [...crPub.historial] : [];
+      const detalleCarta =
+        safeTipo === 'revision_doc_carta_remisoria'
+          ? 'Carta remisoria cargada por portal publico'
+          : 'Comprobante de pago diseño cargado por portal publico';
       hist.push({
-        fecha: new Date().toISOString(),
+        fecha: nowCarta,
         accion: 'documento_cargado_solicitante',
-        detalle: 'Carta remisoria cargada por portal publico',
+        detalle: detalleCarta,
+        tipo_documento: safeTipo,
       });
-      const nextCr = {
+      const desdeRecarga =
+        crEstPub === 'rechazado'
+          ? String(crPub.recarga_requerida_desde || crPub.resuelto_jefe_at || '').trim() || null
+          : null;
+      const completos = await this.cartaRemisoriaJefeDocumentosCompletos(proyectoId, desdeRecarga);
+      const nextCr: Record<string, any> = {
         ...crPub,
-        estado: 'pendiente_jefe',
-        documento_cargado_at: new Date().toISOString(),
+        estado: completos ? 'pendiente_jefe' : 'pendiente_carga_solicitante',
         historial: hist,
+        documentos_requeridos: [...ProyectosService.TIPOS_DOC_CARTA_REMISORIA_JEFE],
       };
+      if (safeTipo === 'revision_doc_carta_remisoria') {
+        nextCr.carta_cargada_at = nowCarta;
+      } else if (safeTipo === 'revision_doc_comprobante_pago_diseno') {
+        nextCr.comprobante_pago_cargado_at = nowCarta;
+      }
+      if (completos) {
+        nextCr.documento_cargado_at = nowCarta;
+      }
       const nextCk = { ...revCkPub, carta_remisoria_jefe: nextCr };
       await this.updateSingleRow('proyectos_creg075_revision_aprobacion', 'proyecto_id = ?', [proyectoId], {
         checklist_json: JSON.stringify(nextCk),
         updated_by: 'solicitante',
       });
       this.notificaciones.procesarCambioRevisionChecklist(proyectoId, revCkPub, nextCk);
+    }
+
+    if (retiePuedeSubir) {
+      const docRows = await this.dataSource.query(
+        `SELECT id FROM proyectos_creg075_documentos
+         WHERE proyecto_id = ? AND tipo_documento = ?
+         ORDER BY id DESC LIMIT 1`,
+        [proyectoId, safeTipo],
+      );
+      const docId = Number(docRows?.[0]?.id || 0);
+      const nowRetie = new Date().toISOString();
+      let ckRetie = this.parseChecklistJson(revCkPub);
+      const rwPrev = ckRetie.retie_workflow || {};
+      const valPrev =
+        rwPrev.validaciones && typeof rwPrev.validaciones === 'object' ? { ...rwPrev.validaciones } : {};
+      valPrev[safeTipo] = {
+        documento_id: docId,
+        estado: 'Pendiente',
+        observacion: '',
+        fecha: nowRetie,
+        tipo_documento: safeTipo,
+      };
+      const histRetie = Array.isArray(rwPrev.historial) ? [...rwPrev.historial] : [];
+      histRetie.push({
+        fecha: nowRetie,
+        accion: 'retie_doc_cargado',
+        tipo_documento: safeTipo,
+      });
+      ckRetie.retie_workflow = {
+        ...rwPrev,
+        validaciones: valPrev,
+        historial: histRetie,
+        estado: this.calcularEstadoRetieWorkflow({
+          ...rwPrev,
+          validaciones: valPrev,
+        }),
+        updated_at: nowRetie,
+      };
+      ckRetie[`doc_validation__${safeTipo}`] = valPrev[safeTipo];
+      await this.updateSingleRow('proyectos_creg075_revision_aprobacion', 'proyecto_id = ?', [proyectoId], {
+        checklist_json: JSON.stringify(ckRetie),
+        updated_by: 'portal',
+      });
+      this.notificaciones.notificarCorreccionRecibida(proyectoId);
     }
 
     return out;
