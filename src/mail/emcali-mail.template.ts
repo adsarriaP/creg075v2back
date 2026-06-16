@@ -1,6 +1,21 @@
 const DEFAULT_LOGO_URL =
   'https://www.emcali.com.co/o/emcali-theme/images/emcali-logo.png';
 
+/**
+ * Asunto de correo: prefijo EMCALI sin corchetes y separador ASCII
+ * (evita que el guion largo — se vea como ? en clientes de correo).
+ */
+export function buildEmcaliMailSubject(texto: string, codigo?: string): string {
+  const limpio = String(texto || '')
+    .replace(/\u2014/g, '-')
+    .replace(/\u2013/g, '-')
+    .replace(/\s*-\s*/g, ' - ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  const cod = String(codigo || '').trim();
+  return cod ? `EMCALI ${limpio} - ${cod}` : `EMCALI ${limpio}`;
+}
+
 /** Logo público de la app (front /images/logo-emcali.webp). */
 export function getAppLogoUrl(): string {
   const explicit = String(process.env.EMCALI_MAIL_LOGO_URL || '').trim();

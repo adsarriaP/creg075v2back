@@ -2,6 +2,7 @@ import { Injectable, Logger } from '@nestjs/common';
 import { EmcaliMailService } from './emcali-mail.service';
 import {
   buildEmcaliMailHtml,
+  buildEmcaliMailSubject,
   buildRecuperacionClaveBody,
   buildUsuarioCredencialesBody,
   getAppLogoUrl,
@@ -52,7 +53,7 @@ export class UsuariosNotificacionesService {
       });
       await this.mail.enviarCorreo({
         to: params.to,
-        subject: '[EMCALI] Acceso al módulo de proyectos — credenciales',
+        subject: buildEmcaliMailSubject('Acceso al módulo de proyectos - credenciales'),
         html,
       });
     });
@@ -84,7 +85,7 @@ export class UsuariosNotificacionesService {
       });
       await this.mail.enviarCorreo({
         to: params.to,
-        subject: '[EMCALI] Restablecer contraseña — módulo de proyectos',
+        subject: buildEmcaliMailSubject('Restablecer contraseña - módulo de proyectos'),
         html,
       });
     });

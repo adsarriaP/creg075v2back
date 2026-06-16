@@ -2,7 +2,7 @@ import { BadRequestException, Body, Controller, Get, Post, UseGuards } from '@ne
 import { JwtAuthGuard } from '../proyectos-auth/jwt-auth.guard';
 import { EmcaliMailService } from './emcali-mail.service';
 import { PruebaCorreoDto } from './dto/prueba-correo.dto';
-import { buildEmcaliMailHtml, buildPruebaCorreoBody } from './emcali-mail.template';
+import { buildEmcaliMailHtml, buildEmcaliMailSubject, buildPruebaCorreoBody } from './emcali-mail.template';
 
 @Controller('mail')
 export class MailController {
@@ -42,7 +42,7 @@ export class MailController {
 
     const title = body?.title?.trim() || 'Prueba de correo — Gestión de proyectos';
     const subject =
-      body?.subject?.trim() || '[PRUEBA] Confirmación servicio de correo — Proyectos EMCALI';
+      body?.subject?.trim() || buildEmcaliMailSubject('PRUEBA - Confirmación servicio de correo - Proyectos');
 
     const html = buildEmcaliMailHtml({
       title,

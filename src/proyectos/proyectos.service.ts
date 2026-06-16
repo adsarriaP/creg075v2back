@@ -7,6 +7,7 @@ import {
 import { DataSource } from 'typeorm';
 import { CrearProyectoDto } from './dto/crear-proyecto.dto';
 import { ProyectosNotificacionesService } from '../mail/proyectos-notificaciones.service';
+import { normalizeProyectosRolDb } from './proyectos-roles.catalog';
 import * as fs from 'node:fs/promises';
 import * as path from 'node:path';
 
@@ -381,7 +382,10 @@ export class ProyectosService implements OnModuleInit {
     'revision_doc_solicitud_grandes_clientes',
   ]);
 
-  /** Carta remisoria y comprobante de pago diseño: carga del solicitante tras aprobar diseño. */
+  /** Liquidación de diseño: carga interna tras aprobar diseño (rol liquidacion_diseno). */
+  private static readonly TIPO_DOC_LIQUIDACION_DISENO = 'factibilidad_liquidacion_diseno';
+
+  /** Carta remisoria y comprobante de pago diseño: carga del solicitante tras liquidación enviada. */
   private static readonly TIPOS_DOC_CARTA_REMISORIA_JEFE = [
     'revision_doc_carta_remisoria',
     'revision_doc_comprobante_pago_diseno',
@@ -395,6 +399,59 @@ export class ProyectosService implements OnModuleInit {
 
   private cartaRemisoriaJefePermiteCargaPortal(crEst: string): boolean {
     return crEst === 'pendiente_carga_solicitante' || crEst === 'rechazado';
+  }
+
+  /** Proyectos anteriores al flujo de liquidación no tienen workflow; se considera cumplido. */
+  private liquidacionDisenoCumplida(revCk: Record<string, any>): boolean {
+    const lw = revCk?.liquidacion_diseno_workflow || {};
+    const st = String(lw?.estado || '').trim();
+    if (!st) return true;
+    return st === 'enviada';
+  }
+
+  private disenoAprobadoDesdeObservaciones(observaciones: string | null | undefined): boolean {
+    if (!observaciones || !String(observaciones).trim()) return false;
+    try {
+      const o = JSON.parse(String(observaciones));
+      const diseno = o?.diseno;
+      if (String(diseno?.decision || '').trim() === 'Aprobado') return true;
+      const traz = Array.isArray(diseno?.trazabilidad) ? diseno.trazabilidad : [];
+      const last = traz[traz.length - 1];
+      return String(last?.decision || '').trim() === 'Aprobado';
+    } catch {
+      return false;
+    }
+  }
+
+  private esLiquidacionDisenoJwt(jwtUser?: { id_cargo?: number; rol?: string | null }): boolean {
+    if (this.esAdminProyectosJwt(jwtUser)) return true;
+    return normalizeProyectosRolDb(String(jwtUser?.rol || '')) === 'liquidacion_diseno';
+  }
+
+  private buildCartaRemisoriaTrasLiquidacion(prev: Record<string, any>): Record<string, any> {
+    const st = String(prev?.estado || '').trim();
+    if (st === 'pendiente_jefe' || st === 'aprobado' || st === 'pendiente_carga_solicitante') {
+      return prev;
+    }
+    const now = new Date().toISOString();
+    const hist = Array.isArray(prev.historial) ? [...prev.historial] : [];
+    hist.push({
+      fecha: now,
+      accion: 'habilitacion_carga',
+      detalle:
+        'Liquidación de diseño enviada: el solicitante puede cargar la carta remisoria al jefe de la unidad de PMT y el comprobante de pago diseño por el portal público.',
+    });
+    return {
+      ...prev,
+      estado: 'pendiente_carga_solicitante',
+      habilitado_liquidacion_at: now,
+      documentos_requeridos: [...ProyectosService.TIPOS_DOC_CARTA_REMISORIA_JEFE],
+      extensiones_carga:
+        Array.isArray(prev.extensiones_carga) && prev.extensiones_carga.length
+          ? prev.extensiones_carga
+          : ['pdf', 'png', 'jpg', 'jpeg'],
+      historial: hist,
+    };
   }
 
   private async cartaRemisoriaJefeDocumentosCompletos(
@@ -804,6 +861,7 @@ export class ProyectosService implements OnModuleInit {
     const m: Record<string, string> = {
       factibilidad_plano_diseno: 'Plano de diseño',
       factibilidad_presupuesto_diseno: 'Presupuesto de diseño',
+      factibilidad_liquidacion_diseno: 'Liquidación de diseño',
       factibilidad_oficio_factibilidad: 'Oficio de factibilidad',
       factibilidad_soportes_adicionales: 'Soportes adicionales de factibilidad',
       solicitud_documento_identidad: 'Documento de identidad del solicitante',
@@ -1087,9 +1145,25 @@ export class ProyectosService implements OnModuleInit {
       });
     }
 
+    const lw = revCk?.liquidacion_diseno_workflow || {};
+    const lwEst = String(lw?.estado || '').trim();
+    if (lwEst) {
+      pushPaso({
+        id: 'liquidacion_diseno',
+        bloque: 'diseno',
+        titulo: 'Liquidación de diseño',
+        descripcion:
+          lwEst === 'pendiente_carga'
+            ? 'EMCALI está elaborando la liquidación de diseño. Recibirá un correo con el documento adjunto cuando esté disponible para pago.'
+            : 'La liquidación fue enviada a su correo. Realice el pago y luego cargue la carta remisoria y el comprobante en el portal.',
+        estado_paso: lwEst === 'pendiente_carga' ? 'en_espera_revision' : 'completado',
+        ayuda: 'Revise el archivo adjunto en el correo de notificación.',
+      });
+    }
+
     const crj = revCk?.carta_remisoria_jefe || {};
     const crjEst = String(crj?.estado || '').trim();
-    if (crjEst) {
+    if (crjEst && this.liquidacionDisenoCumplida(revCk)) {
       const extCarta = Array.isArray(crj.extensiones_carga)
         ? crj.extensiones_carga.map((x: any) =>
             String(x || '').toLowerCase().replace(/^\./, ''),
@@ -3088,6 +3162,126 @@ export class ProyectosService implements OnModuleInit {
     return { uploaded: true, tipo_documento: safeTipo, etapa_key: etapaKey };
   }
 
+  async subirLiquidacionDiseno(
+    proyectoId: number,
+    archivo?: any,
+    jwtUser?: { id_cargo?: number; rol?: string | null; usuario?: string },
+  ) {
+    if (!this.esLiquidacionDisenoJwt(jwtUser)) {
+      throw new ForbiddenException(
+        'Solo el rol de liquidación de diseño o un administrador puede cargar la liquidación.',
+      );
+    }
+    if (!archivo) {
+      throw new BadRequestException('Debe adjuntar el archivo de liquidación.');
+    }
+
+    const etapaRows = await this.dataSource.query(
+      `SELECT observaciones FROM proyectos_creg075_etapas
+       WHERE proyecto_id = ? AND etapa_key = 'factibilidad_servicio' LIMIT 1`,
+      [proyectoId],
+    );
+    if (!this.disenoAprobadoDesdeObservaciones(etapaRows?.[0]?.observaciones)) {
+      throw new BadRequestException(
+        'El diseño del proyecto debe estar aprobado antes de cargar la liquidación.',
+      );
+    }
+
+    const revRows = await this.dataSource.query(
+      `SELECT checklist_json FROM proyectos_creg075_revision_aprobacion WHERE proyecto_id = ? LIMIT 1`,
+      [proyectoId],
+    );
+    if (!revRows?.length) {
+      throw new BadRequestException('No hay registro de revisión para este proyecto.');
+    }
+    let prevCk: Record<string, any> = {};
+    try {
+      const raw = revRows[0].checklist_json;
+      prevCk = typeof raw === 'string' ? JSON.parse(raw || '{}') : raw || {};
+    } catch {
+      prevCk = {};
+    }
+    const prevLw = prevCk?.liquidacion_diseno_workflow || {};
+    const lwEst = String(prevLw?.estado || '').trim();
+    if (lwEst === 'enviada' && !this.esAdminProyectosJwt(jwtUser)) {
+      throw new BadRequestException('La liquidación ya fue enviada al solicitante.');
+    }
+    if (lwEst && lwEst !== 'pendiente_carga' && lwEst !== 'enviada') {
+      throw new BadRequestException('El flujo de liquidación no está habilitado para este proyecto.');
+    }
+    if (!lwEst && !this.esAdminProyectosJwt(jwtUser)) {
+      throw new BadRequestException(
+        'Este proyecto no tiene pendiente la carga de liquidación de diseño.',
+      );
+    }
+
+    const upload = await this.subirDocumentoRevision(
+      proyectoId,
+      ProyectosService.TIPO_DOC_LIQUIDACION_DISENO,
+      archivo,
+      'factibilidad_servicio',
+      jwtUser,
+      false,
+    );
+
+    const docRows = await this.dataSource.query(
+      `SELECT id, nombre_original, ruta_relativa, mime_type
+       FROM proyectos_creg075_documentos
+       WHERE proyecto_id = ? AND tipo_documento = ?
+       ORDER BY id DESC LIMIT 1`,
+      [proyectoId, ProyectosService.TIPO_DOC_LIQUIDACION_DISENO],
+    );
+    const docRow = docRows?.[0];
+    const now = new Date().toISOString();
+    const histLw = Array.isArray(prevLw.historial) ? [...prevLw.historial] : [];
+    histLw.push({
+      fecha: now,
+      accion: 'liquidacion_enviada',
+      detalle: 'Liquidación cargada y notificada al solicitante por correo.',
+      usuario: String(jwtUser?.usuario || 'liquidacion_diseno').trim() || 'liquidacion_diseno',
+      documento_id: docRow?.id != null ? Number(docRow.id) : null,
+    });
+    const liquidacion_diseno_workflow = {
+      ...prevLw,
+      estado: 'enviada',
+      documento_id: docRow?.id != null ? Number(docRow.id) : null,
+      nombre_original: docRow?.nombre_original != null ? String(docRow.nombre_original) : null,
+      enviada_at: now,
+      enviada_por: String(jwtUser?.usuario || 'liquidacion_diseno').trim() || 'liquidacion_diseno',
+      historial: histLw,
+    };
+    const prevCarta = prevCk?.carta_remisoria_jefe || {};
+    const carta_remisoria_jefe = this.buildCartaRemisoriaTrasLiquidacion(prevCarta);
+    const nextCk = { ...prevCk, liquidacion_diseno_workflow, carta_remisoria_jefe };
+
+    await this.updateSingleRow('proyectos_creg075_revision_aprobacion', 'proyecto_id = ?', [proyectoId], {
+      checklist_json: JSON.stringify(nextCk),
+      updated_by: String(jwtUser?.usuario || 'liquidacion_diseno').trim() || 'liquidacion_diseno',
+    });
+
+    if (docRow?.ruta_relativa) {
+      try {
+        const fullPath = path.join(process.cwd(), String(docRow.ruta_relativa));
+        const buffer = await fs.readFile(fullPath);
+        this.notificaciones.notificarLiquidacionDisenoEnviada(proyectoId, {
+          buffer,
+          filename: String(docRow.nombre_original || path.basename(fullPath)),
+          mimeType: String(docRow.mime_type || archivo.mimetype || 'application/pdf'),
+        });
+      } catch {
+        this.notificaciones.notificarLiquidacionDisenoEnviada(proyectoId, {
+          buffer: Buffer.from(archivo.buffer),
+          filename: String(archivo.originalname || 'liquidacion_diseno.pdf'),
+          mimeType: String(archivo.mimetype || 'application/pdf'),
+        });
+      }
+    }
+
+    this.notificaciones.procesarCambioRevisionChecklist(proyectoId, prevCk, nextCk);
+
+    return { ...upload, liquidacion_diseno_workflow, carta_remisoria_jefe };
+  }
+
   async validarDocumentoRevision(
     proyectoId: number,
     body: {
@@ -3374,7 +3568,10 @@ export class ProyectosService implements OnModuleInit {
     }
     const crjAcceso = revCkAcceso?.carta_remisoria_jefe || {};
     const crjEst = String(crjAcceso?.estado || '').trim();
-    if (this.cartaRemisoriaJefePermiteCargaPortal(crjEst)) {
+    if (
+      this.liquidacionDisenoCumplida(revCkAcceso) &&
+      this.cartaRemisoriaJefePermiteCargaPortal(crjEst)
+    ) {
       const extCarta = Array.isArray(crjAcceso.extensiones_carga)
         ? crjAcceso.extensiones_carga.map((x: any) => String(x || '').toLowerCase().replace(/^\./, ''))
         : ['pdf', 'jpg', 'jpeg', 'png'];
@@ -3711,6 +3908,7 @@ export class ProyectosService implements OnModuleInit {
     const crEstPub = String(crPub?.estado || '').trim();
     const cartaJefePuedeSubir =
       this.esDocCartaRemisoriaJefePortal(safeTipo) &&
+      this.liquidacionDisenoCumplida(revCkPub) &&
       this.cartaRemisoriaJefePermiteCargaPortal(crEstPub);
     const gcPub = revCkPub?.grandes_clientes_workflow || {};
     const gcEstadoPub = String(gcPub?.estado || '').trim();

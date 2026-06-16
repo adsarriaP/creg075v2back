@@ -1,6 +1,7 @@
 import { Module } from '@nestjs/common';
 import { JwtModule } from '@nestjs/jwt';
 import { MailModule } from '../mail/mail.module';
+import { EmcaliDirectoryService } from './emcali-directory.service';
 import { ProyectosAuthController } from './proyectos-auth.controller';
 import { ProyectosAuthService } from './proyectos-auth.service';
 
@@ -13,7 +14,7 @@ import { ProyectosAuthService } from './proyectos-auth.service';
     }),
   ],
   controllers: [ProyectosAuthController],
-  providers: [ProyectosAuthService],
+  providers: [ProyectosAuthService, EmcaliDirectoryService],
   exports: [JwtModule, ProyectosAuthService],
 })
 export class ProyectosAuthModule {}

@@ -1,8 +1,9 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { DataSource } from 'typeorm';
-import { EmcaliMailService } from './emcali-mail.service';
+import { CorreoAdjuntoPayload, EmcaliMailService } from './emcali-mail.service';
 import {
   buildEmcaliMailHtml,
+  buildEmcaliMailSubject,
   buildFlujoEtapasBody,
   buildNotificacionProcesoBody,
   buildFactibilidadDocumentosDevueltosBody,
@@ -158,6 +159,7 @@ export class ProyectosNotificacionesService {
       subtitle: string;
       bodyHtml: string;
       cc?: string[];
+      attachments?: CorreoAdjuntoPayload[];
     },
   ): Promise<void> {
     const unicos = [...new Set(destinatarios.filter((e) => this.esEmail(e)))];
@@ -175,6 +177,7 @@ export class ProyectosNotificacionesService {
         subject: params.subject,
         html,
         cc: cc.length ? cc : undefined,
+        attachments: params.attachments,
       });
     }
   }
@@ -187,6 +190,7 @@ export class ProyectosNotificacionesService {
       subtitle: string;
       bodyHtml: string;
       ccExtra?: string[];
+      attachments?: CorreoAdjuntoPayload[];
     },
   ): Promise<void> {
     const to = String(ctx.correo_notificacion || '').trim().toLowerCase();
@@ -278,7 +282,7 @@ export class ProyectosNotificacionesService {
 
       if (decision === 'Aprobado') {
         await this.enviarSolicitante(ctx, {
-          subject: `[EMCALI] Solicitud aprobada — ${codigo}`,
+          subject: buildEmcaliMailSubject('Solicitud aprobada', codigo),
           title: 'Su solicitud fue aprobada',
           subtitle: 'NOTIFICACIÓN DE PROCESO',
           bodyHtml: buildNotificacionProcesoBody({
@@ -305,7 +309,7 @@ export class ProyectosNotificacionesService {
           (k) => CAMPOS_SOLICITUD_LABELS[k] || k,
         );
         await this.enviarSolicitante(ctx, {
-          subject: `[EMCALI] Solicitud devuelta para corrección — ${codigo}`,
+          subject: buildEmcaliMailSubject('Solicitud devuelta para corrección', codigo),
           title: 'Debe corregir y reenviar su solicitud',
           subtitle: 'NOTIFICACIÓN DE PROCESO',
           bodyHtml: buildSolicitudDevueltaBody({
@@ -321,7 +325,7 @@ export class ProyectosNotificacionesService {
 
       if (decision === 'Rechazado') {
         await this.enviarSolicitante(ctx, {
-          subject: `[EMCALI] Solicitud rechazada — ${codigo}`,
+          subject: buildEmcaliMailSubject('Solicitud rechazada', codigo),
           title: 'Su solicitud fue rechazada y descartada',
           subtitle: 'NOTIFICACIÓN DE PROCESO',
           bodyHtml: buildSolicitudRechazadaBody({
@@ -347,7 +351,7 @@ export class ProyectosNotificacionesService {
       const aprobado = decision === 'Aprobado';
       if (aprobado) {
         await this.enviarSolicitante(ctx, {
-          subject: `[EMCALI] Documentación aprobada — avanza a diseño — ${ctx.codigo}`,
+          subject: buildEmcaliMailSubject('Documentación aprobada - avanza a diseño', ctx.codigo),
           title: 'Documentación de solicitud aprobada',
           subtitle: 'NOTIFICACIÓN DE PROCESO',
           bodyHtml: buildNotificacionProcesoBody({
@@ -374,7 +378,7 @@ export class ProyectosNotificacionesService {
           ? documentosDevueltos
           : [];
       await this.enviarSolicitante(ctx, {
-        subject: `[EMCALI] Debe corregir documentos de la solicitud — ${ctx.codigo}`,
+        subject: buildEmcaliMailSubject('Debe corregir documentos de la solicitud', ctx.codigo),
         title: 'Documentos devueltos para corrección',
         subtitle: 'NOTIFICACIÓN DE PROCESO',
         bodyHtml: buildFactibilidadDocumentosDevueltosBody({
@@ -400,7 +404,7 @@ export class ProyectosNotificacionesService {
       const ctx = await this.cargarProyecto(proyectoId);
       if (!ctx) return;
       await this.enviarSolicitante(ctx, {
-        subject: `[EMCALI] Documento rechazado en supervisión — ${ctx.codigo}`,
+        subject: buildEmcaliMailSubject('Documento rechazado en supervisión', ctx.codigo),
         title: 'Documento devuelto en supervisión y aprobación',
         subtitle: 'NOTIFICACIÓN DE PROCESO',
         bodyHtml: buildFactibilidadDocumentosDevueltosBody({
@@ -430,7 +434,7 @@ export class ProyectosNotificacionesService {
       if (!ctx) return;
       if (!documentos.length) return;
       await this.enviarSolicitante(ctx, {
-        subject: `[EMCALI] Supervisión: documentos a corregir — ${ctx.codigo}`,
+        subject: buildEmcaliMailSubject('Supervisión: documentos a corregir', ctx.codigo),
         title: 'Documentos devueltos en supervisión',
         subtitle: 'NOTIFICACIÓN DE PROCESO',
         bodyHtml: buildFactibilidadDocumentosDevueltosBody({
@@ -460,7 +464,10 @@ export class ProyectosNotificacionesService {
       const docs = (documentosDevueltos || []).filter((d) => d === 'plano' || d === 'presupuesto');
       const etiquetas = docs.map((d) => (d === 'plano' ? 'plano' : 'presupuesto')).join(' y ');
       await this.enviarSolicitante(ctx, {
-        subject: `[EMCALI] Revisión de diseño ${devuelto ? 'con observaciones' : 'aprobada'} — ${ctx.codigo}`,
+        subject: buildEmcaliMailSubject(
+          `Revisión de diseño ${devuelto ? 'con observaciones' : 'aprobada'}`,
+          ctx.codigo,
+        ),
         title: devuelto ? 'Diseño devuelto con observaciones' : 'Diseño aprobado en revisión',
         subtitle: 'NOTIFICACIÓN DE PROCESO',
         bodyHtml: buildNotificacionProcesoBody({
@@ -493,7 +500,7 @@ export class ProyectosNotificacionesService {
         const admins = await this.destinatariosAdmin();
         const motivo = String(nextCk?.redisenno_workflow?.motivo || '').trim();
         await this.enviarVarios(admins, {
-          subject: `[EMCALI] Rediseño pendiente de aprobación — ${ctx.codigo}`,
+          subject: buildEmcaliMailSubject('Rediseño pendiente de aprobación', ctx.codigo),
           title: 'Solicitud de rediseño',
           subtitle: 'NOTIFICACIÓN INTERNA',
           bodyHtml: buildNotificacionProcesoBody({
@@ -539,7 +546,7 @@ export class ProyectosNotificacionesService {
               /* Correo por documento ya enviado al rechazar en el validador. */
             } else {
               await this.enviarSolicitante(ctx, {
-                subject: `[EMCALI] Supervisión devuelta — ${ctx.codigo}`,
+                subject: buildEmcaliMailSubject('Supervisión devuelta', ctx.codigo),
                 title: 'Supervisión devuelta con observaciones',
                 subtitle: 'NOTIFICACIÓN DE PROCESO',
                 bodyHtml: buildNotificacionProcesoBody({
@@ -556,7 +563,7 @@ export class ProyectosNotificacionesService {
             }
           } else {
             await this.enviarSolicitante(ctx, {
-              subject: `[EMCALI] Supervisión aprobada — ${ctx.codigo}`,
+              subject: buildEmcaliMailSubject('Supervisión aprobada', ctx.codigo),
               title: 'Supervisión aprobada',
               subtitle: 'NOTIFICACIÓN DE PROCESO',
               bodyHtml: buildNotificacionProcesoBody({
@@ -585,12 +592,12 @@ export class ProyectosNotificacionesService {
       if (prevCarta !== nextCarta && nextCarta) {
         if (nextCarta === 'pendiente_carga_solicitante') {
           await this.enviarSolicitante(ctx, {
-            subject: `[EMCALI] Cargue carta remisoria y comprobante de pago — ${ctx.codigo}`,
+            subject: buildEmcaliMailSubject('Cargue carta remisoria y comprobante de pago', ctx.codigo),
             title: 'Debe cargar documentos para el jefe de proyectos',
             subtitle: 'NOTIFICACIÓN DE PROCESO',
             bodyHtml: buildNotificacionProcesoBody({
               mensaje:
-                'El diseño fue aprobado. Debe cargar por el portal de corrección la <strong>carta remisoria al jefe de la unidad de PMT</strong> y el <strong>comprobante de pago diseño</strong>.',
+                'La <strong>liquidación de diseño</strong> fue enviada. Tras realizar el pago, cargue por el portal de corrección la <strong>carta remisoria al jefe de la unidad de PMT</strong> y el <strong>comprobante de pago diseño</strong>.',
               codigo: ctx.codigo,
               nombre: ctx.nombre,
               accion: 'Carta remisoria y comprobante — Pendiente de carga',
@@ -601,7 +608,10 @@ export class ProyectosNotificacionesService {
         } else if (nextCarta === 'pendiente_jefe') {
           const jefes = await this.destinatariosJefe();
           await this.enviarVarios(jefes, {
-            subject: `[EMCALI] Carta remisoria y comprobante pendientes de aprobación — ${ctx.codigo}`,
+            subject: buildEmcaliMailSubject(
+              'Carta remisoria y comprobante pendientes de aprobación',
+              ctx.codigo,
+            ),
             title: 'Documentos para revisión del jefe',
             subtitle: 'NOTIFICACIÓN INTERNA',
             bodyHtml: buildNotificacionProcesoBody({
@@ -617,7 +627,7 @@ export class ProyectosNotificacionesService {
             }),
           });
           await this.enviarSolicitante(ctx, {
-            subject: `[EMCALI] Documentos en revisión — ${ctx.codigo}`,
+            subject: buildEmcaliMailSubject('Documentos en revisión', ctx.codigo),
             title: 'Carta remisoria y comprobante recibidos',
             subtitle: 'NOTIFICACIÓN DE PROCESO',
             bodyHtml: buildNotificacionProcesoBody({
@@ -638,7 +648,7 @@ export class ProyectosNotificacionesService {
       if (prevGc !== nextGc && nextGc) {
         if (nextGc === 'pendiente_documentos_solicitante') {
           await this.enviarSolicitante(ctx, {
-            subject: `[EMCALI] Grandes clientes: cargue documentos requeridos — ${ctx.codigo}`,
+            subject: buildEmcaliMailSubject('Grandes clientes: cargue documentos requeridos', ctx.codigo),
             title: 'Cargue documentos para grandes clientes',
             subtitle: 'NOTIFICACIÓN DE PROCESO',
             bodyHtml: buildNotificacionProcesoBody({
@@ -653,7 +663,7 @@ export class ProyectosNotificacionesService {
           });
         } else if (nextGc === 'solicitud_devuelta') {
           await this.enviarSolicitante(ctx, {
-            subject: `[EMCALI] Grandes clientes: solicitud devuelta — ${ctx.codigo}`,
+            subject: buildEmcaliMailSubject('Grandes clientes: solicitud devuelta', ctx.codigo),
             title: 'Debe corregir la solicitud de grandes clientes',
             subtitle: 'NOTIFICACIÓN DE PROCESO',
             bodyHtml: buildNotificacionProcesoBody({
@@ -670,7 +680,7 @@ export class ProyectosNotificacionesService {
           const admins = await this.destinatariosAdmin();
           const jefes = await this.destinatariosJefe();
           await this.enviarVarios([...new Set([...admins, ...jefes])], {
-            subject: `[EMCALI] Grandes clientes: solicitud recargada — ${ctx.codigo}`,
+            subject: buildEmcaliMailSubject('Grandes clientes: solicitud recargada', ctx.codigo),
             title: 'Solicitud de grandes clientes recargada',
             subtitle: 'NOTIFICACIÓN INTERNA',
             bodyHtml: buildNotificacionProcesoBody({
@@ -685,7 +695,10 @@ export class ProyectosNotificacionesService {
           const admins = await this.destinatariosAdmin();
           const jefes = await this.destinatariosJefe();
           await this.enviarVarios([...new Set([...admins, ...jefes])], {
-            subject: `[EMCALI] Grandes clientes: documentos recibidos para aprobación provisional — ${ctx.codigo}`,
+            subject: buildEmcaliMailSubject(
+              'Grandes clientes: documentos recibidos para aprobación provisional',
+              ctx.codigo,
+            ),
             title: 'Pendiente aprobación provisional',
             subtitle: 'NOTIFICACIÓN INTERNA',
             bodyHtml: buildNotificacionProcesoBody({
@@ -698,7 +711,10 @@ export class ProyectosNotificacionesService {
           });
         } else if (nextGc === 'aprobado_provisional') {
           await this.enviarSolicitante(ctx, {
-            subject: `[EMCALI] Grandes clientes: aprobación provisional registrada — ${ctx.codigo}`,
+            subject: buildEmcaliMailSubject(
+              'Grandes clientes: aprobación provisional registrada',
+              ctx.codigo,
+            ),
             title: 'Aprobación provisional registrada',
             subtitle: 'NOTIFICACIÓN DE PROCESO',
             bodyHtml: buildNotificacionProcesoBody({
@@ -726,7 +742,7 @@ export class ProyectosNotificacionesService {
       if (!ctx) return;
       const ok = decision === 'aprobado';
       await this.enviarSolicitante(ctx, {
-        subject: `[EMCALI] Rediseño ${ok ? 'autorizado' : 'no autorizado'} — ${ctx.codigo}`,
+        subject: buildEmcaliMailSubject(`Rediseño ${ok ? 'autorizado' : 'no autorizado'}`, ctx.codigo),
         title: ok ? 'Rediseño autorizado' : 'Rediseño no autorizado',
         subtitle: 'NOTIFICACIÓN DE PROCESO',
         bodyHtml: buildNotificacionProcesoBody({
@@ -754,7 +770,10 @@ export class ProyectosNotificacionesService {
       if (!ctx) return;
       const ok = decision === 'aprobado';
       await this.enviarSolicitante(ctx, {
-        subject: `[EMCALI] Documentos jefe ${ok ? 'aprobados' : 'rechazados'} — ${ctx.codigo}`,
+        subject: buildEmcaliMailSubject(
+          `Documentos jefe ${ok ? 'aprobados' : 'rechazados'}`,
+          ctx.codigo,
+        ),
         title: ok ? 'Carta remisoria y comprobante aprobados' : 'Documentos rechazados por el jefe',
         subtitle: 'NOTIFICACIÓN DE PROCESO',
         bodyHtml: buildNotificacionProcesoBody({
@@ -793,7 +812,10 @@ export class ProyectosNotificacionesService {
       if (!decision) return;
       const devuelto = decision === 'Devuelto';
       await this.enviarSolicitante(ctx, {
-        subject: `[EMCALI] Ejecución de obras ${devuelto ? 'devuelta' : 'aprobada'} — ${ctx.codigo}`,
+        subject: buildEmcaliMailSubject(
+          `Ejecución de obras ${devuelto ? 'devuelta' : 'aprobada'}`,
+          ctx.codigo,
+        ),
         title: devuelto
           ? 'Ejecución de obras devuelta'
           : 'Ejecución de obras aprobada',
@@ -829,7 +851,7 @@ export class ProyectosNotificacionesService {
       const mensajeFactibilidad =
         'La <strong>documentación de la solicitud</strong> fue aprobada. Debe <strong>asignar un diseñador</strong> desde el módulo «Asignación de diseñador» en el menú lateral.';
       await this.enviarVarios(destinos, {
-        subject: `[EMCALI] Asignar diseñador — ${ctx.codigo}`,
+        subject: buildEmcaliMailSubject('Asignar diseñador', ctx.codigo),
         title: 'Proyecto pendiente de asignación de diseñador',
         subtitle: 'NOTIFICACIÓN INTERNA — JEFE DE UNIDAD',
         bodyHtml: buildNotificacionProcesoBody({
@@ -863,7 +885,7 @@ export class ProyectosNotificacionesService {
       const destinos = this.esEmail(correoDis) ? [correoDis] : [];
       if (!destinos.length) return;
       await this.enviarVarios(destinos, {
-        subject: `[EMCALI] Proyecto asignado para diseño — ${ctx.codigo}`,
+        subject: buildEmcaliMailSubject('Proyecto asignado para diseño', ctx.codigo),
         title: auto ? 'Proyecto asignado automáticamente' : 'Nuevo proyecto asignado',
         subtitle: 'NOTIFICACIÓN DE PROCESO',
         bodyHtml: buildNotificacionProcesoBody({
@@ -887,12 +909,45 @@ export class ProyectosNotificacionesService {
     });
   }
 
+  notificarLiquidacionDisenoEnviada(
+    proyectoId: number,
+    adjunto: { buffer: Buffer; filename: string; mimeType: string },
+  ): void {
+    this.safe(async () => {
+      const ctx = await this.cargarProyecto(proyectoId);
+      if (!ctx) return;
+      const attachments: CorreoAdjuntoPayload[] = [
+        {
+          filename: adjunto.filename,
+          content: adjunto.buffer.toString('base64'),
+          encoding: 'base64',
+          contentType: adjunto.mimeType || 'application/pdf',
+        },
+      ];
+      await this.enviarSolicitante(ctx, {
+        subject: buildEmcaliMailSubject('Liquidación de diseño - realice el pago', ctx.codigo),
+        title: 'Liquidación de diseño disponible',
+        subtitle: 'NOTIFICACIÓN DE PROCESO',
+        bodyHtml: buildNotificacionProcesoBody({
+          mensaje:
+            'Adjunto encontrará la <strong>liquidación de diseño</strong> de su proyecto. Realice el pago correspondiente y luego cargue en el portal la <strong>carta remisoria</strong> y el <strong>comprobante de pago diseño</strong>.',
+          codigo: ctx.codigo,
+          nombre: ctx.nombre,
+          accion: 'Liquidación de diseño — Pendiente de pago',
+          link: this.linkCorreccionPortal(),
+          linkTexto: 'Ir al portal de corrección',
+        }),
+        attachments,
+      });
+    });
+  }
+
   notificarCorreccionRecibida(proyectoId: number): void {
     this.safe(async () => {
       const ctx = await this.cargarProyecto(proyectoId);
       if (!ctx) return;
       await this.enviarSolicitante(ctx, {
-        subject: `[EMCALI] Correcciones recibidas — ${ctx.codigo}`,
+        subject: buildEmcaliMailSubject('Correcciones recibidas', ctx.codigo),
         title: 'Correcciones enviadas correctamente',
         subtitle: 'NOTIFICACIÓN DE PROCESO',
         bodyHtml: buildNotificacionProcesoBody({
@@ -908,7 +963,7 @@ export class ProyectosNotificacionesService {
       const internos = this.emailsDesdeEnv('EMCALI_NOTIFICACIONES_INTERNO_EMAILS');
       if (internos.length) {
         await this.enviarVarios(internos, {
-          subject: `[EMCALI] Corrección recibida del solicitante — ${ctx.codigo}`,
+          subject: buildEmcaliMailSubject('Corrección recibida del solicitante', ctx.codigo),
           title: 'Corrección pendiente de validación',
           subtitle: 'NOTIFICACIÓN INTERNA',
           bodyHtml: buildNotificacionProcesoBody({

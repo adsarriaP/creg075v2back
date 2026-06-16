@@ -8,6 +8,7 @@ export const PROYECTOS_ROLES_DB = [
   'jefe',
   'factibilidad',
   'disenador',
+  'liquidacion_diseno',
   'supervisor',
   'operacion',
   'mantenimiento',
@@ -36,6 +37,9 @@ export function normalizeProyectosRolDb(rol: string): string {
   if (r === 'jefe' || r.includes('jefe de')) return 'jefe';
   if (r === 'factibilidad') return 'factibilidad';
   if (r === 'disenador' || r.includes('disen')) return 'disenador';
+  if (r === 'liquidacion_diseno' || (r.includes('liquid') && r.includes('disen'))) {
+    return 'liquidacion_diseno';
+  }
   if (r === 'supervisor') return 'supervisor';
   if (r === 'operacion' || r === 'operación') return 'operacion';
   if (r === 'mantenimiento') return 'mantenimiento';
@@ -94,6 +98,15 @@ export function permisosCamposPorRolDb(rolDb: string): Record<string, string[]> 
       puesta_servicio: [],
     };
   }
+  if (rol === 'liquidacion_diseno') {
+    return {
+      solicitud_servicio: [],
+      factibilidad_servicio: ['liquidacion_diseno'],
+      revision_aprobacion: [],
+      ejecucion_obras: [],
+      puesta_servicio: [],
+    };
+  }
   if (rol === 'supervisor') {
     return {
       solicitud_servicio: [],
@@ -146,19 +159,43 @@ export function permisosFlagsPorRolDb(rolDb: string) {
     puede_crear: admin,
     puede_ver_index_completo:
       admin ||
-      ['jefe', 'factibilidad', 'disenador', 'supervisor', 'operacion', 'mantenimiento', 'control_energia', 'proyectos'].includes(
-        rol,
-      ),
+      [
+        'jefe',
+        'factibilidad',
+        'disenador',
+        'liquidacion_diseno',
+        'supervisor',
+        'operacion',
+        'mantenimiento',
+        'control_energia',
+        'proyectos',
+      ].includes(rol),
     puede_gestionar:
       admin ||
-      ['jefe', 'factibilidad', 'disenador', 'supervisor', 'operacion', 'mantenimiento', 'control_energia', 'proyectos'].includes(
-        rol,
-      ),
+      [
+        'jefe',
+        'factibilidad',
+        'disenador',
+        'liquidacion_diseno',
+        'supervisor',
+        'operacion',
+        'mantenimiento',
+        'control_energia',
+        'proyectos',
+      ].includes(rol),
     puede_editar:
       admin ||
-      ['jefe', 'factibilidad', 'disenador', 'supervisor', 'operacion', 'mantenimiento', 'control_energia', 'proyectos'].includes(
-        rol,
-      ),
+      [
+        'jefe',
+        'factibilidad',
+        'disenador',
+        'liquidacion_diseno',
+        'supervisor',
+        'operacion',
+        'mantenimiento',
+        'control_energia',
+        'proyectos',
+      ].includes(rol),
     puede_eliminar: admin,
     puede_configurar_permisos_adicionales: admin,
   };

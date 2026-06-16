@@ -329,6 +329,17 @@ export class ProyectosController {
   }
 
   @UseGuards(JwtAuthGuard)
+  @Post(':id/liquidacion-diseno')
+  @UseInterceptors(FileInterceptor('archivo', { storage: memoryStorage(), limits: { fileSize: 15 * 1024 * 1024 } }))
+  subirLiquidacionDiseno(
+    @Param('id', ParseIntPipe) id: number,
+    @UploadedFile() archivo: any,
+    @Req() req: { user?: { id_cargo?: number; rol?: string | null; usuario?: string } },
+  ) {
+    return this.proyectosService.subirLiquidacionDiseno(id, archivo, req.user);
+  }
+
+  @UseGuards(JwtAuthGuard)
   @Post(':id/documentos/revision/:tipoDocumento')
   @UseInterceptors(FileInterceptor('archivo', { storage: memoryStorage() }))
   subirDocumentoRevision(

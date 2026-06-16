@@ -8,15 +8,24 @@ import axios from 'axios';
 import {
   buildConfirmacionDatosBasicosBody,
   buildEmcaliMailHtml,
+  buildEmcaliMailSubject,
   buildPruebaCorreoBody,
   getAppLogoUrl,
 } from './emcali-mail.template';
+
+export type CorreoAdjuntoPayload = {
+  filename: string;
+  content: string;
+  encoding?: 'base64';
+  contentType?: string;
+};
 
 export type EnviarCorreoPayload = {
   to: string;
   subject: string;
   html: string;
   cc?: string[];
+  attachments?: CorreoAdjuntoPayload[];
 };
 
 export type RespuestaServicioCorreo = {
@@ -56,6 +65,14 @@ export class EmcaliMailService {
     const body: Record<string, unknown> = { to, subject, html };
     const cc = (payload.cc || []).map((c) => String(c).trim()).filter(Boolean);
     if (cc.length) body.cc = cc;
+    if (payload.attachments?.length) {
+      body.attachments = payload.attachments.map((a) => ({
+        filename: String(a.filename || 'adjunto').trim(),
+        content: String(a.content || ''),
+        encoding: a.encoding || 'base64',
+        ...(a.contentType ? { contentType: a.contentType } : {}),
+      }));
+    }
 
     const url = this.getServiceUrl();
     this.logger.log(`Enviando correo a ${to} — ${subject}`);
@@ -106,7 +123,7 @@ export class EmcaliMailService {
     });
     return this.enviarCorreo({
       to: destinatario,
-      subject: '[PRUEBA] Confirmación servicio de correo — Proyectos EMCALI',
+      subject: buildEmcaliMailSubject('PRUEBA - Confirmación servicio de correo - Proyectos'),
       html,
       cc,
     });
@@ -130,7 +147,7 @@ export class EmcaliMailService {
     });
     return this.enviarCorreo({
       to: params.to,
-      subject: `Confirmación de solicitud — ${params.codigo}`,
+      subject: buildEmcaliMailSubject('Confirmación de solicitud', params.codigo),
       html,
       cc: params.cc,
     });
