@@ -1,6 +1,7 @@
 import {
   Body,
   Controller,
+  Delete,
   Get,
   HttpCode,
   Param,
@@ -317,6 +318,46 @@ export class ProyectosController {
   }
 
   @UseGuards(JwtAuthGuard)
+  @Get('burden/medidores')
+  listarBurdenMedidores(@Query('todos') todos?: string) {
+    return this.proyectosService.listarBurdenMedidores(todos !== '1' && todos !== 'true');
+  }
+
+  @UseGuards(JwtAuthGuard)
+  @Post('burden/medidores')
+  crearBurdenMedidor(
+    @Body() body: { nombre?: string; cto_corriente_va?: number; cto_tension_va?: number },
+    @Req() req: { user?: { id_cargo?: number; rol?: string | null } },
+  ) {
+    return this.proyectosService.crearBurdenMedidor(body, req.user);
+  }
+
+  @UseGuards(JwtAuthGuard)
+  @Patch('burden/medidores/:medidorId')
+  actualizarBurdenMedidor(
+    @Param('medidorId', ParseIntPipe) medidorId: number,
+    @Body()
+    body: {
+      nombre?: string;
+      cto_corriente_va?: number;
+      cto_tension_va?: number;
+      activo?: boolean;
+    },
+    @Req() req: { user?: { id_cargo?: number; rol?: string | null } },
+  ) {
+    return this.proyectosService.actualizarBurdenMedidor(medidorId, body, req.user);
+  }
+
+  @UseGuards(JwtAuthGuard)
+  @Delete('burden/medidores/:medidorId')
+  eliminarBurdenMedidor(
+    @Param('medidorId', ParseIntPipe) medidorId: number,
+    @Req() req: { user?: { id_cargo?: number; rol?: string | null } },
+  ) {
+    return this.proyectosService.eliminarBurdenMedidor(medidorId, req.user);
+  }
+
+  @UseGuards(JwtAuthGuard)
   @Get(':id/burden/historial')
   obtenerBurdenHistorial(@Param('id', ParseIntPipe) id: number) {
     return this.proyectosService.obtenerBurdenHistorial(id);
@@ -378,6 +419,47 @@ export class ProyectosController {
   @HttpCode(200)
   verDocumentoArchivo(@Param('docId', ParseIntPipe) docId: number) {
     return this.proyectosService.verDocumentoArchivo(docId);
+  }
+
+  @UseGuards(JwtAuthGuard)
+  @Patch(':id/gestion-documental')
+  resolverGestionDocumental(
+    @Param('id', ParseIntPipe) id: number,
+    @Body() body: { decision?: 'Aprobado' | 'Devuelto'; observaciones?: string; updated_by?: string },
+    @Req() req: any,
+  ) {
+    return this.proyectosService.resolverGestionDocumental(id, {
+      ...body,
+      updated_by: body?.updated_by || req?.user?.usuario || 'sistema',
+    });
+  }
+
+  @UseGuards(JwtAuthGuard)
+  @Patch(':id/informe-avance-obra/config')
+  guardarConfigInformeAvanceObra(
+    @Param('id', ParseIntPipe) id: number,
+    @Body() body: { correo_mantenimiento_default?: string },
+    @Req() req: { user?: { id_cargo?: number; rol?: string | null; usuario?: string } },
+  ) {
+    return this.proyectosService.guardarConfigInformeAvanceObra(id, body, req.user);
+  }
+
+  @UseGuards(JwtAuthGuard)
+  @Post(':id/informe-avance-obra')
+  @UseInterceptors(FileInterceptor('archivo', { storage: memoryStorage(), limits: { fileSize: 15 * 1024 * 1024 } }))
+  subirInformeAvanceObra(
+    @Param('id', ParseIntPipe) id: number,
+    @UploadedFile() archivo: any,
+    @Body()
+    body: {
+      titulo?: string;
+      usar_correo_default?: string;
+      correo_destino?: string;
+      fila_id?: string;
+    },
+    @Req() req: { user?: { id_cargo?: number; rol?: string | null; usuario?: string } },
+  ) {
+    return this.proyectosService.subirInformeAvanceObra(id, archivo, body, req.user);
   }
 
   @UseGuards(JwtAuthGuard)

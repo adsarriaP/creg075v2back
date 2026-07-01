@@ -69,7 +69,7 @@ export function permisosCamposPorRolDb(rolDb: string): Record<string, string[]> 
         'acciones_aprobacion_solicitud',
         'revision_documental_factibilidad',
       ],
-      factibilidad_servicio: ['revision_documental_factibilidad'],
+      factibilidad_servicio: ['revision_documental_factibilidad', 'gestion_documental'],
       revision_aprobacion: [],
       ejecucion_obras: [],
       puesta_servicio: [],
@@ -78,8 +78,12 @@ export function permisosCamposPorRolDb(rolDb: string): Record<string, string[]> 
   if (rol === 'jefe') {
     return {
       solicitud_servicio: ['acciones_aprobacion_solicitud'],
-      factibilidad_servicio: ['revision_documental_factibilidad'],
-      revision_aprobacion: ['decision_supervision', 'documentos_supervision'],
+      factibilidad_servicio: ['revision_documental_factibilidad', 'gestion_documental'],
+      revision_aprobacion: [
+        'decision_supervision',
+        'documentos_supervision',
+        'informe_avance_obra',
+      ],
       ejecucion_obras: [],
       puesta_servicio: [],
     };

@@ -8,6 +8,18 @@ import { DataSource } from 'typeorm';
 import { CrearProyectoDto } from './dto/crear-proyecto.dto';
 import { ProyectosNotificacionesService } from '../mail/proyectos-notificaciones.service';
 import { normalizeProyectosRolDb } from './proyectos-roles.catalog';
+import {
+  EXTENSIONES_GESTION_DOCUMENTAL_PORTAL,
+  GESTION_DOCUMENTAL_ITEMS,
+  TIPOS_DOC_GESTION_DOCUMENTAL,
+} from './gestion-documental.catalog';
+import {
+  buildTipoInformeAvanceObra,
+  esTipoInformeAvanceObra,
+  EXTENSIONES_INFORME_AVANCE_OBRA,
+} from './informe-avance-obra.catalog';
+import { calcularBurdenDesdeEntrada } from './burden-calculo';
+import { BURDEN_MEDIDORES_SEED } from './burden-medidores.catalog';
 import * as fs from 'node:fs/promises';
 import * as path from 'node:path';
 
@@ -21,6 +33,7 @@ const DOCUMENTOS_SOLO_SOLICITANTE_UPLOAD = new Set([
   'ejecucion_doc_acta_visita',
   'revision_doc_carta_remisoria',
   'revision_doc_comprobante_pago_diseno',
+  ...TIPOS_DOC_GESTION_DOCUMENTAL,
 ]);
 
 @Injectable()
@@ -77,6 +90,7 @@ export class ProyectosService implements OnModuleInit {
 
   async onModuleInit() {
     await this.ensureBurdenHistorialColumn();
+    await this.ensureBurdenMedidoresTable();
     if (this.debeAplicarCorreccionEtapasSolicitud()) {
       await this.corregirEtapasSolicitudMarcadasCompletadasSinAprobar();
     }
@@ -122,28 +136,168 @@ export class ProyectosService implements OnModuleInit {
     );
   }
 
-  private calcularBurdenEntrada(entrada: any) {
-    const I = Number(entrada?.i_secundaria_a);
-    if (!Number.isFinite(I) || I <= 0) {
-      throw new BadRequestException('La corriente secundaria debe ser mayor que cero.');
+  private async ensureBurdenMedidoresTable() {
+    await this.dataSource.query(`
+      CREATE TABLE IF NOT EXISTS burden_medidores_homologados (
+        id INT UNSIGNED NOT NULL AUTO_INCREMENT,
+        nombre VARCHAR(220) NOT NULL,
+        cto_corriente_va DECIMAL(12,6) NOT NULL DEFAULT 0,
+        cto_tension_va DECIMAL(12,6) NOT NULL DEFAULT 0,
+        activo TINYINT(1) NOT NULL DEFAULT 1,
+        orden INT NOT NULL DEFAULT 0,
+        created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+        updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+        PRIMARY KEY (id),
+        UNIQUE KEY ux_burden_medidor_nombre (nombre)
+      ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4
+    `);
+    const rows = await this.dataSource.query(
+      `SELECT COUNT(*) AS n FROM burden_medidores_homologados`,
+    );
+    if (Number(rows?.[0]?.n || 0) > 0) return;
+    let orden = 0;
+    for (const m of BURDEN_MEDIDORES_SEED) {
+      orden += 1;
+      await this.dataSource.query(
+        `INSERT INTO burden_medidores_homologados (nombre, cto_corriente_va, cto_tension_va, orden)
+         VALUES (?, ?, ?, ?)`,
+        [m.nombre, m.cto_corriente_va, m.cto_tension_va, orden],
+      );
     }
-    const rInterna = Number(entrada?.r_interna_tc_ohm) || 0;
-    const rCablePorM = Number(entrada?.r_cable_ohm_por_m) || 0;
-    const longitud = Number(entrada?.longitud_cable_m) || 0;
-    const vaInstrumentos = Number(entrada?.va_instrumentos) || 0;
-    const burdenNominal = Number(entrada?.burden_nominal_tc_va) || 0;
-    const I2 = I * I;
-    const rCable = 2 * rCablePorM * longitud;
-    const rInstrumentos = vaInstrumentos / I2;
-    const rTotal = rInterna + rCable + rInstrumentos;
-    const burdenTotalVa = I2 * rTotal;
+  }
+
+  private mapBurdenMedidorRow(r: any) {
     return {
-      r_total_ohm: rTotal,
-      burden_total_va: burdenTotalVa,
-      margen_va: burdenNominal - burdenTotalVa,
-      pct_nominal: burdenNominal > 0 ? (burdenTotalVa / burdenNominal) * 100 : 0,
-      excede_nominal: burdenNominal > 0 && burdenTotalVa > burdenNominal,
+      id: String(r.id),
+      nombre: String(r.nombre || ''),
+      cto_corriente_va: Number(r.cto_corriente_va) || 0,
+      cto_tension_va: Number(r.cto_tension_va) || 0,
+      activo: Number(r.activo) === 1,
+      orden: Number(r.orden) || 0,
     };
+  }
+
+  async listarBurdenMedidores(soloActivos = true) {
+    await this.ensureBurdenMedidoresTable();
+    const sql = soloActivos
+      ? `SELECT id, nombre, cto_corriente_va, cto_tension_va, activo, orden
+         FROM burden_medidores_homologados WHERE activo = 1 ORDER BY orden ASC, nombre ASC`
+      : `SELECT id, nombre, cto_corriente_va, cto_tension_va, activo, orden
+         FROM burden_medidores_homologados ORDER BY orden ASC, nombre ASC`;
+    const rows = await this.dataSource.query(sql);
+    return { medidores: (rows || []).map((r: any) => this.mapBurdenMedidorRow(r)) };
+  }
+
+  async crearBurdenMedidor(
+    body: { nombre?: string; cto_corriente_va?: number; cto_tension_va?: number },
+    jwtUser?: { id_cargo?: number; rol?: string | null },
+  ) {
+    if (!this.esAdminProyectosJwt(jwtUser)) {
+      throw new ForbiddenException('Solo el administrador puede agregar medidores homologados.');
+    }
+    const nombre = String(body?.nombre || '').trim();
+    if (!nombre) throw new BadRequestException('Indique el nombre del medidor.');
+    await this.ensureBurdenMedidoresTable();
+    const maxOrd = await this.dataSource.query(
+      `SELECT COALESCE(MAX(orden), 0) AS m FROM burden_medidores_homologados`,
+    );
+    const orden = Number(maxOrd?.[0]?.m || 0) + 1;
+    await this.dataSource.query(
+      `INSERT INTO burden_medidores_homologados (nombre, cto_corriente_va, cto_tension_va, orden)
+       VALUES (?, ?, ?, ?)`,
+      [
+        nombre,
+        Number(body?.cto_corriente_va) || 0,
+        Number(body?.cto_tension_va) || 0,
+        orden,
+      ],
+    );
+    const rows = await this.dataSource.query(
+      `SELECT id, nombre, cto_corriente_va, cto_tension_va, activo, orden
+       FROM burden_medidores_homologados WHERE nombre = ? LIMIT 1`,
+      [nombre],
+    );
+    return { ok: true, medidor: this.mapBurdenMedidorRow(rows[0]) };
+  }
+
+  async actualizarBurdenMedidor(
+    id: number,
+    body: {
+      nombre?: string;
+      cto_corriente_va?: number;
+      cto_tension_va?: number;
+      activo?: boolean;
+    },
+    jwtUser?: { id_cargo?: number; rol?: string | null },
+  ) {
+    if (!this.esAdminProyectosJwt(jwtUser)) {
+      throw new ForbiddenException('Solo el administrador puede modificar medidores homologados.');
+    }
+    const rows = await this.dataSource.query(
+      `SELECT id FROM burden_medidores_homologados WHERE id = ? LIMIT 1`,
+      [id],
+    );
+    if (!rows?.length) throw new BadRequestException('Medidor no encontrado.');
+    const sets: string[] = [];
+    const params: unknown[] = [];
+    if (body?.nombre !== undefined) {
+      sets.push('nombre = ?');
+      params.push(String(body.nombre).trim());
+    }
+    if (body?.cto_corriente_va !== undefined) {
+      sets.push('cto_corriente_va = ?');
+      params.push(Number(body.cto_corriente_va) || 0);
+    }
+    if (body?.cto_tension_va !== undefined) {
+      sets.push('cto_tension_va = ?');
+      params.push(Number(body.cto_tension_va) || 0);
+    }
+    if (body?.activo !== undefined) {
+      sets.push('activo = ?');
+      params.push(body.activo ? 1 : 0);
+    }
+    if (!sets.length) throw new BadRequestException('No hay cambios para guardar.');
+    params.push(id);
+    await this.dataSource.query(
+      `UPDATE burden_medidores_homologados SET ${sets.join(', ')} WHERE id = ?`,
+      params,
+    );
+    const updated = await this.dataSource.query(
+      `SELECT id, nombre, cto_corriente_va, cto_tension_va, activo, orden
+       FROM burden_medidores_homologados WHERE id = ? LIMIT 1`,
+      [id],
+    );
+    return { ok: true, medidor: this.mapBurdenMedidorRow(updated[0]) };
+  }
+
+  async eliminarBurdenMedidor(
+    id: number,
+    jwtUser?: { id_cargo?: number; rol?: string | null },
+  ) {
+    if (!this.esAdminProyectosJwt(jwtUser)) {
+      throw new ForbiddenException('Solo el administrador puede eliminar medidores homologados.');
+    }
+    const rows = await this.dataSource.query(
+      `SELECT id FROM burden_medidores_homologados WHERE id = ? LIMIT 1`,
+      [id],
+    );
+    if (!rows?.length) throw new BadRequestException('Medidor no encontrado.');
+    await this.dataSource.query(`DELETE FROM burden_medidores_homologados WHERE id = ?`, [id]);
+    return { ok: true };
+  }
+
+  private async calcularBurdenEntrada(entrada: any) {
+    const catalogo = (await this.listarBurdenMedidores(false)).medidores;
+    const calculado = calcularBurdenDesdeEntrada(entrada, catalogo);
+    if (!calculado) {
+      const tipo = String(entrada?.tipo || 'tc');
+      throw new BadRequestException(
+        tipo === 'tt'
+          ? 'Revise tensión secundaria y parámetros del transformador de tensión (TT).'
+          : 'La corriente secundaria del TC debe ser mayor que cero.',
+      );
+    }
+    return calculado;
   }
 
   private parseBurdenHistorial(raw: unknown): any[] {
@@ -187,8 +341,8 @@ export class ProyectosService implements OnModuleInit {
     const resultado =
       body?.resultado && typeof body.resultado === 'object'
         ? body.resultado
-        : this.calcularBurdenEntrada(entrada);
-    const calculado = this.calcularBurdenEntrada(entrada);
+        : await this.calcularBurdenEntrada(entrada);
+    const calculado = await this.calcularBurdenEntrada(entrada);
     if (Math.abs(Number(calculado.burden_total_va) - Number(resultado.burden_total_va)) > 0.001) {
       throw new BadRequestException('Los resultados no coinciden con la fórmula de burden.');
     }
@@ -245,8 +399,12 @@ export class ProyectosService implements OnModuleInit {
   private esAdminProyectosJwt(jwtUser?: { id_cargo?: number; rol?: string | null }): boolean {
     if (!jwtUser) return false;
     if (Number(jwtUser.id_cargo) === 1) return true;
-    const r = String(jwtUser.rol || '').toLowerCase();
-    return r.includes('admin');
+    const r = String(jwtUser.rol || '')
+      .toLowerCase()
+      .trim()
+      .normalize('NFD')
+      .replace(/\p{M}/gu, '');
+    return r.includes('admin') || r === 'administrador';
   }
 
   private escapePdfText(value: string) {
@@ -369,11 +527,15 @@ export class ProyectosService implements OnModuleInit {
     'solicitud_acreditacion_uso_especial',
   ]);
 
-  /** Plano y presupuesto de diseño: carga del solicitante por portal cuando están en required_doc_types. */
+  /** Plano y presupuesto de diseño: tras gestión documental aprobada y diseñador asignado. */
   private static readonly TIPOS_DOC_DISENO_PORTAL = new Set([
     'factibilidad_plano_diseno',
     'factibilidad_presupuesto_diseno',
   ]);
+
+  private static readonly TIPOS_DOC_GESTION_DOCUMENTAL: Set<string> = new Set(
+    TIPOS_DOC_GESTION_DOCUMENTAL,
+  );
 
   /** Grandes clientes: carga del solicitante por portal (certificado, declaración o solicitud devuelta). */
   private static readonly TIPOS_DOC_GRANDES_CLIENTES_PORTAL = new Set([
@@ -659,8 +821,13 @@ export class ProyectosService implements OnModuleInit {
   private tipoPermitidoCorreccionPublica(safeTipo: string): boolean {
     return (
       ProyectosService.TIPOS_DOC_FACTIBILIDAD_SOLICITUD.has(safeTipo) ||
-      ProyectosService.TIPOS_DOC_DISENO_PORTAL.has(safeTipo)
+      ProyectosService.TIPOS_DOC_DISENO_PORTAL.has(safeTipo) ||
+      ProyectosService.TIPOS_DOC_GESTION_DOCUMENTAL.has(safeTipo)
     );
+  }
+
+  private esTipoGestionDocumental(safeTipo: string): boolean {
+    return ProyectosService.TIPOS_DOC_GESTION_DOCUMENTAL.has(safeTipo);
   }
 
   private static readonly EXTENSIONES_DISENO_PORTAL = [
@@ -713,8 +880,59 @@ export class ProyectosService implements OnModuleInit {
       if (ProyectosService.TIPOS_DOC_DISENO_PORTAL.has(safe)) {
         return this.puedeRecargarDisenoPortal(safe, disenoObs);
       }
+      if (ProyectosService.TIPOS_DOC_GESTION_DOCUMENTAL.has(safe)) {
+        if (!factPayload.gestion_documental_habilitada || factPayload.gestion_documental_aprobada) {
+          return false;
+        }
+        return (
+          !docsMap.has(safe) ||
+          String(factPayload.doc_validations?.[safe]?.estado || '') === 'Desaprobado'
+        );
+      }
       return String(factPayload.doc_validations?.[safe]?.estado || '') === 'Desaprobado';
     });
+  }
+
+  private async habilitarPortalGestionDocumentalTrasAprobacionSolicitud(proyectoId: number) {
+    const payload = await this.leerPayloadFactibilidadEtapa(proyectoId);
+    const required = [...TIPOS_DOC_GESTION_DOCUMENTAL];
+    await this.guardarPayloadFactibilidadEtapa(proyectoId, {
+      ...payload,
+      gestion_documental_habilitada: true,
+      gestion_documental_habilitada_at: new Date().toISOString(),
+      gestion_documental_aprobada: false,
+      solicitud_aprobada_diseno_portal: false,
+      public_upload_enabled: true,
+      required_doc_types: required,
+      allowed_extensions: [...EXTENSIONES_GESTION_DOCUMENTAL_PORTAL],
+    });
+    await this.dataSource.query(
+      `UPDATE proyectos_creg075 SET estado_global = ? WHERE id = ?`,
+      ['Gestion documental de diseño', proyectoId],
+    );
+  }
+
+  /** Incorpora tipos nuevos del catálogo en proyectos con gestión documental en curso. */
+  private async sincronizarTiposGestionDocumentalPendientes(proyectoId: number) {
+    const payload = await this.leerPayloadFactibilidadEtapa(proyectoId);
+    if (!payload.gestion_documental_habilitada || payload.gestion_documental_aprobada) {
+      return payload;
+    }
+    const actuales = new Set(
+      (payload.required_doc_types || []).map((t) =>
+        String(t).replace(/[^a-z0-9_]/gi, '').toLowerCase(),
+      ),
+    );
+    const faltanCatalogo = TIPOS_DOC_GESTION_DOCUMENTAL.filter((t) => !actuales.has(t));
+    if (!faltanCatalogo.length) return payload;
+    const required = [...new Set([...actuales, ...TIPOS_DOC_GESTION_DOCUMENTAL])];
+    await this.guardarPayloadFactibilidadEtapa(proyectoId, {
+      ...payload,
+      required_doc_types: required,
+      public_upload_enabled: true,
+      allowed_extensions: [...EXTENSIONES_GESTION_DOCUMENTAL_PORTAL],
+    });
+    return this.leerPayloadFactibilidadEtapa(proyectoId);
   }
 
   private async habilitarPortalCargaDisenoTrasAprobacionSolicitud(proyectoId: number) {
@@ -767,6 +985,8 @@ export class ProyectosService implements OnModuleInit {
       resena: '',
       decision: '',
       solicitud_aprobada_diseno_portal: false,
+      gestion_documental_habilitada: false,
+      gestion_documental_aprobada: false,
     };
     if (!observaciones || !String(observaciones).trim()) return base;
     try {
@@ -789,6 +1009,8 @@ export class ProyectosService implements OnModuleInit {
         resena: String(o?.resena || ''),
         decision: String(o?.decision || ''),
         solicitud_aprobada_diseno_portal: Boolean(o?.solicitud_aprobada_diseno_portal),
+        gestion_documental_habilitada: Boolean(o?.gestion_documental_habilitada),
+        gestion_documental_aprobada: Boolean(o?.gestion_documental_aprobada),
       };
     } catch {
       return base;
@@ -858,6 +1080,12 @@ export class ProyectosService implements OnModuleInit {
 
   private etiquetaDocumentoPublico(tipo: string): string {
     if (this.esTipoDocRetie(tipo)) return this.etiquetaRetieDocumento(tipo);
+    const gestion = GESTION_DOCUMENTAL_ITEMS.find((i) => i.tipo === tipo);
+    if (gestion) return gestion.label;
+    if (esTipoInformeAvanceObra(tipo)) {
+      const suf = tipo.replace(/^ejecucion_doc_informe_avance_obra_/, '');
+      return suf ? `Informe avance de obra (${suf.replace(/_/g, ' ')})` : 'Informe de avance de obra';
+    }
     const m: Record<string, string> = {
       factibilidad_plano_diseno: 'Plano de diseño',
       factibilidad_presupuesto_diseno: 'Presupuesto de diseño',
@@ -928,6 +1156,7 @@ export class ProyectosService implements OnModuleInit {
   }
 
   private etapaKeyDesdeTipoDocumento(safeTipo: string): string {
+    if (safeTipo.startsWith('gestion_doc_')) return 'factibilidad_servicio';
     if (safeTipo.startsWith('revision_doc_')) return 'revision_aprobacion';
     if (safeTipo.startsWith('ejecucion_doc_')) return 'ejecucion_obras';
     if (safeTipo.startsWith('factibilidad_')) return 'factibilidad_servicio';
@@ -1061,10 +1290,66 @@ export class ProyectosService implements OnModuleInit {
         bloque: 'solicitud',
         titulo: 'Solicitud de servicio aprobada',
         descripcion:
-          'EMCALI aprobó su solicitud de servicio. Continúe en la pestaña Diseño para cargar plano y presupuesto.',
+          'EMCALI aprobó su solicitud de servicio. Continúe cargando la documentación de gestión documental (conexiones complejas).',
         estado_paso: 'completado',
         documentos: [],
         ayuda: 'Este hito no requiere carga de archivos.',
+      });
+    }
+
+    const tiposGestion = new Set<string>();
+    if (factPayload.gestion_documental_habilitada && !factPayload.gestion_documental_aprobada) {
+      for (const t of TIPOS_DOC_GESTION_DOCUMENTAL) {
+        tiposGestion.add(t);
+      }
+      for (const t of factPayload.required_doc_types) {
+        const s = String(t).replace(/[^a-z0-9_]/gi, '').toLowerCase();
+        if (this.esTipoGestionDocumental(s)) tiposGestion.add(s);
+      }
+    }
+    for (const [k, v] of Object.entries(factPayload.doc_validations || {})) {
+      if (
+        this.esTipoGestionDocumental(k) &&
+        String((v as any)?.estado || '') === 'Desaprobado'
+      ) {
+        tiposGestion.add(String(k).replace(/[^a-z0-9_]/gi, '').toLowerCase());
+      }
+    }
+
+    if (tiposGestion.size) {
+      const extsGestion = EXTENSIONES_GESTION_DOCUMENTAL_PORTAL;
+      const docsGestion = [...tiposGestion].map((t) =>
+        this.portalItemDocumento(
+          t,
+          docsMap,
+          habilitadosSet,
+          extsGestion,
+          factPayload.doc_validations?.[t],
+          'factibilidad_servicio',
+        ),
+      );
+      pushPaso({
+        id: 'gestion_documental',
+        bloque: 'diseno',
+        titulo: 'Gestión documental (conexiones complejas)',
+        descripcion:
+          'Debe cargar los documentos del checklist de conexiones complejas. El plano en AutoCAD se solicitará en el paso de diseño, después de asignar el diseñador.',
+        estado_paso: this.estadoPasoPortal(docsGestion),
+        documentos: docsGestion,
+        observaciones: String(factPayload.resena || '').trim() || undefined,
+        ayuda: 'Revise cada ítem del checklist EMCALI. Solo puede subir los formatos indicados.',
+      });
+    }
+
+    if (factPayload.gestion_documental_aprobada && !solicitudDevuelta) {
+      pushPaso({
+        id: 'gestion_documental_aprobada_hito',
+        bloque: 'diseno',
+        titulo: 'Gestión documental aprobada',
+        descripcion:
+          'EMCALI aprobó la documentación de gestión documental. El trámite continúa con la asignación del diseñador.',
+        estado_paso: 'completado',
+        documentos: [],
       });
     }
 
@@ -1087,7 +1372,7 @@ export class ProyectosService implements OnModuleInit {
     const tiposDiseno = new Set<string>(
       [...tiposFact].filter((t) => ProyectosService.TIPOS_DOC_DISENO_PORTAL.has(t)),
     );
-    if (solicitudAprobada || factPayload.solicitud_aprobada_diseno_portal) {
+    if (factPayload.solicitud_aprobada_diseno_portal) {
       for (const t of ProyectosService.TIPOS_DOC_DISENO_PORTAL) {
         tiposDiseno.add(t);
       }
@@ -1155,7 +1440,7 @@ export class ProyectosService implements OnModuleInit {
         descripcion:
           lwEst === 'pendiente_carga'
             ? 'EMCALI está elaborando la liquidación de diseño. Recibirá un correo con el documento adjunto cuando esté disponible para pago.'
-            : 'La liquidación fue enviada a su correo. Realice el pago y luego cargue la carta remisoria y el comprobante en el portal.',
+            : 'La liquidación fue enviada a su correo con el archivo adjunto. Realice el pago y luego cargue la carta remisoria y el comprobante de pago diseño en el portal.',
         estado_paso: lwEst === 'pendiente_carga' ? 'en_espera_revision' : 'completado',
         ayuda: 'Revise el archivo adjunto en el correo de notificación.',
       });
@@ -1988,8 +2273,7 @@ export class ProyectosService implements OnModuleInit {
       );
       if (decision === 'Aprobado') {
         await this.generarDocumentoSolicitudCregE1(id);
-        await this.habilitarPortalCargaDisenoTrasAprobacionSolicitud(id);
-        await this.procesarPendienteAsignacionDisenador(id, { origen: 'solicitud' });
+        await this.habilitarPortalGestionDocumentalTrasAprobacionSolicitud(id);
       }
       this.notificaciones.notificarSolicitudDecision(
         id,
@@ -2105,7 +2389,11 @@ export class ProyectosService implements OnModuleInit {
           docsDevueltos,
         );
       } else {
-        await this.procesarPendienteAsignacionDisenador(id, { origen: 'factibilidad' });
+        await this.dataSource.query(
+          `UPDATE proyectos_creg075 SET estado_global = ? WHERE id = ?`,
+          ['Documentacion de solicitud aprobada', id],
+        );
+        this.notificaciones.notificarFactibilidadDecision(id, decisionFact);
       }
     }
 
@@ -2156,6 +2444,117 @@ export class ProyectosService implements OnModuleInit {
         );
       }
     }
+  }
+
+  private async validarGestionDocumentalCompleta(
+    proyectoId: number,
+    decision: 'Aprobado' | 'Devuelto',
+  ) {
+    const payload = await this.leerPayloadFactibilidadEtapa(proyectoId);
+    if (!payload.gestion_documental_habilitada) {
+      throw new BadRequestException('La gestión documental no está habilitada para este proyecto.');
+    }
+    if (payload.gestion_documental_aprobada && decision === 'Aprobado') {
+      throw new BadRequestException('La gestión documental ya fue aprobada.');
+    }
+
+    for (const tipo of TIPOS_DOC_GESTION_DOCUMENTAL) {
+      const docs = await this.dataSource.query(
+        `SELECT id FROM proyectos_creg075_documentos
+         WHERE proyecto_id = ? AND tipo_documento = ?
+         ORDER BY id DESC LIMIT 1`,
+        [proyectoId, tipo],
+      );
+      if (!docs?.length) {
+        throw new BadRequestException(
+          `Falta el documento obligatorio: ${this.etiquetaDocumentoPublico(tipo)}.`,
+        );
+      }
+      const val = payload.doc_validations?.[tipo];
+      const estadoVal = String(val?.estado || '');
+      if (decision === 'Aprobado' && estadoVal !== 'Aprobado') {
+        throw new BadRequestException(
+          `Debe aprobar el documento "${this.etiquetaDocumentoPublico(tipo)}" antes de cerrar la gestión documental.`,
+        );
+      }
+    }
+
+    if (decision === 'Devuelto') {
+      const desaprobados = TIPOS_DOC_GESTION_DOCUMENTAL.filter(
+        (t) => String(payload.doc_validations?.[t]?.estado || '') === 'Desaprobado',
+      );
+      if (!desaprobados.length) {
+        throw new BadRequestException(
+          'Debe desaprobar al menos un documento (con observación) para devolver la gestión documental.',
+        );
+      }
+    }
+  }
+
+  async resolverGestionDocumental(
+    proyectoId: number,
+    body: { decision?: 'Aprobado' | 'Devuelto'; observaciones?: string; updated_by?: string },
+  ) {
+    const decision = String(body?.decision || '').trim() as 'Aprobado' | 'Devuelto';
+    if (decision !== 'Aprobado' && decision !== 'Devuelto') {
+      throw new BadRequestException('Decision no valida.');
+    }
+    const obs = String(body?.observaciones || '').trim();
+    if (decision === 'Devuelto' && !obs) {
+      throw new BadRequestException(
+        'Debe registrar observaciones generales al devolver la gestión documental.',
+      );
+    }
+
+    await this.validarGestionDocumentalCompleta(proyectoId, decision);
+    const payload = await this.leerPayloadFactibilidadEtapa(proyectoId);
+
+    if (decision === 'Devuelto') {
+      const desaprobados = TIPOS_DOC_GESTION_DOCUMENTAL.filter(
+        (t) => String(payload.doc_validations?.[t]?.estado || '') === 'Desaprobado',
+      );
+      await this.guardarPayloadFactibilidadEtapa(proyectoId, {
+        ...payload,
+        gestion_documental_aprobada: false,
+        gestion_documental_devuelta_at: new Date().toISOString(),
+        public_upload_enabled: true,
+        required_doc_types: [...new Set([...desaprobados])],
+        allowed_extensions: [...EXTENSIONES_GESTION_DOCUMENTAL_PORTAL],
+        resena: obs,
+      });
+      await this.dataSource.query(
+        `UPDATE proyectos_creg075 SET estado_global = ? WHERE id = ?`,
+        ['Gestion documental devuelta', proyectoId],
+      );
+      const docsDevueltos = desaprobados.map((tipo) => ({
+        tipo,
+        etiqueta: this.etiquetaDocumentoPublico(tipo),
+        observacion: String(payload.doc_validations?.[tipo]?.observacion || '').trim(),
+      }));
+      this.notificaciones.notificarGestionDocumentalDecision(
+        proyectoId,
+        'Devuelto',
+        obs,
+        docsDevueltos,
+      );
+      return { ok: true, mensaje: 'Gestión documental devuelta al solicitante.' };
+    }
+
+    await this.guardarPayloadFactibilidadEtapa(proyectoId, {
+      ...payload,
+      gestion_documental_aprobada: true,
+      gestion_documental_aprobada_at: new Date().toISOString(),
+      public_upload_enabled: false,
+      required_doc_types: [],
+      resena: obs || payload.resena,
+    });
+    await this.procesarPendienteAsignacionDisenador(proyectoId, { origen: 'solicitud' });
+    this.notificaciones.notificarGestionDocumentalDecision(proyectoId, 'Aprobado', obs || undefined);
+    return {
+      ok: true,
+      mensaje:
+        'Gestión documental aprobada. El jefe de unidad puede asignar diseñador; luego el solicitante cargará plano y presupuesto.',
+    };
   }
 
   private async listarUsuariosDisenador() {
@@ -2335,6 +2734,8 @@ export class ProyectosService implements OnModuleInit {
       ['Diseno y factibilidad del servicio', proyectoId],
     );
 
+    await this.habilitarPortalCargaDisenoTrasAprobacionSolicitud(proyectoId);
+
     this.notificaciones.notificarDisenadorAsignado(proyectoId, match.usuario, match.nombre, auto);
   }
 
@@ -2426,6 +2827,12 @@ export class ProyectosService implements OnModuleInit {
       [proyectoId],
     );
     if (!proy?.length) throw new BadRequestException('Proyecto no encontrado.');
+    const payload = await this.leerPayloadFactibilidadEtapa(proyectoId);
+    if (!payload.gestion_documental_aprobada) {
+      throw new BadRequestException(
+        'Debe aprobar la gestión documental antes de asignar diseñador.',
+      );
+    }
     const eg = String(proy[0].estado_global || '');
     if (!eg.includes('Pendiente asignacion de disenador')) {
       throw new BadRequestException(
@@ -3282,6 +3689,183 @@ export class ProyectosService implements OnModuleInit {
     return { ...upload, liquidacion_diseno_workflow, carta_remisoria_jefe };
   }
 
+  private esEmailValido(email: string): boolean {
+    const e = String(email || '').trim().toLowerCase();
+    return /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(e);
+  }
+
+  private puedeGestionarInformeAvanceObra(jwtUser?: {
+    id_cargo?: number;
+    rol?: string | null;
+  }): boolean {
+    if (this.esAdminProyectosJwt(jwtUser)) return true;
+    const rol = normalizeProyectosRolDb(String(jwtUser?.rol || ''));
+    return rol === 'supervisor' || rol === 'jefe';
+  }
+
+  async guardarConfigInformeAvanceObra(
+    proyectoId: number,
+    body: { correo_mantenimiento_default?: string },
+    jwtUser?: { id_cargo?: number; rol?: string | null; usuario?: string },
+  ) {
+    if (!this.puedeGestionarInformeAvanceObra(jwtUser)) {
+      throw new ForbiddenException(
+        'No tiene permiso para configurar informes de avance de obra.',
+      );
+    }
+    const correo = String(body?.correo_mantenimiento_default || '').trim().toLowerCase();
+    if (!this.esEmailValido(correo)) {
+      throw new BadRequestException('Debe indicar un correo válido del responsable de mantenimiento.');
+    }
+    const prevCk = await this.leerRevisionChecklist(proyectoId);
+    const prevWf = prevCk?.informe_avance_obra_workflow || {};
+    const now = new Date().toISOString();
+    const hist = Array.isArray(prevWf.historial) ? [...prevWf.historial] : [];
+    hist.push({
+      fecha: now,
+      accion: 'config_correo_default',
+      detalle: `Correo mantenimiento: ${correo}`,
+      usuario: String(jwtUser?.usuario || 'sistema').trim() || 'sistema',
+    });
+    const informe_avance_obra_workflow = {
+      ...prevWf,
+      correo_mantenimiento_default: correo,
+      historial: hist,
+    };
+    const nextCk = { ...prevCk, informe_avance_obra_workflow };
+    await this.updateSingleRow('proyectos_creg075_revision_aprobacion', 'proyecto_id = ?', [proyectoId], {
+      checklist_json: JSON.stringify(nextCk),
+      updated_by: String(jwtUser?.usuario || 'sistema').trim() || 'sistema',
+    });
+    return { ok: true, informe_avance_obra_workflow };
+  }
+
+  async subirInformeAvanceObra(
+    proyectoId: number,
+    archivo: any,
+    body: {
+      titulo?: string;
+      usar_correo_default?: string | boolean;
+      correo_destino?: string;
+      fila_id?: string;
+    },
+    jwtUser?: { id_cargo?: number; rol?: string | null; usuario?: string },
+  ) {
+    if (!this.puedeGestionarInformeAvanceObra(jwtUser)) {
+      throw new ForbiddenException('No tiene permiso para cargar informes de avance de obra.');
+    }
+    if (!archivo) {
+      throw new BadRequestException('Debe adjuntar el archivo del informe.');
+    }
+    const titulo = String(body?.titulo || '').trim() || 'Informe de avance de obra';
+    const usarDefault =
+      body?.usar_correo_default === true ||
+      String(body?.usar_correo_default || '').toLowerCase() === 'true' ||
+      String(body?.usar_correo_default || '') === '1';
+
+    const prevCk = await this.leerRevisionChecklist(proyectoId);
+    const prevWf = prevCk?.informe_avance_obra_workflow || {};
+    const correoDefault = String(prevWf.correo_mantenimiento_default || '').trim().toLowerCase();
+    const correoDestinoRaw = String(body?.correo_destino || '').trim().toLowerCase();
+    const correoDestino = usarDefault ? correoDefault : correoDestinoRaw;
+
+    if (!this.esEmailValido(correoDestino)) {
+      throw new BadRequestException(
+        usarDefault
+          ? 'Configure primero el correo del responsable de mantenimiento.'
+          : 'Debe indicar un correo válido para este informe.',
+      );
+    }
+
+    const ext = path.extname(archivo.originalname || '').replace(/^\./, '').toLowerCase();
+    if (!ext || !EXTENSIONES_INFORME_AVANCE_OBRA.includes(ext)) {
+      throw new BadRequestException(
+        `Formato no permitido. Use: ${EXTENSIONES_INFORME_AVANCE_OBRA.join(', ')}`,
+      );
+    }
+
+    const filaId =
+      String(body?.fila_id || '')
+        .replace(/[^a-z0-9_]/gi, '')
+        .toLowerCase()
+        .slice(0, 48) || `inf${Date.now()}`;
+    const tipoDocumento = buildTipoInformeAvanceObra(filaId);
+
+    const upload = await this.subirDocumentoRevision(
+      proyectoId,
+      tipoDocumento,
+      archivo,
+      'ejecucion_obras',
+      jwtUser,
+      false,
+    );
+
+    const docRows = await this.dataSource.query(
+      `SELECT id, nombre_original, ruta_relativa, mime_type
+       FROM proyectos_creg075_documentos
+       WHERE proyecto_id = ? AND tipo_documento = ?
+       ORDER BY id DESC LIMIT 1`,
+      [proyectoId, tipoDocumento],
+    );
+    const docRow = docRows?.[0];
+    const now = new Date().toISOString();
+    const informes = Array.isArray(prevWf.informes) ? [...prevWf.informes] : [];
+    informes.push({
+      id: filaId,
+      titulo,
+      tipo_documento: tipoDocumento,
+      documento_id: docRow?.id != null ? Number(docRow.id) : null,
+      usar_correo_default: usarDefault,
+      correo_destino: correoDestino,
+      correo_enviado_at: now,
+      cargado_at: now,
+      cargado_por: String(jwtUser?.usuario || 'sistema').trim() || 'sistema',
+    });
+    const hist = Array.isArray(prevWf.historial) ? [...prevWf.historial] : [];
+    hist.push({
+      fecha: now,
+      accion: 'informe_cargado',
+      detalle: `${titulo} — notificado a ${correoDestino}`,
+      usuario: String(jwtUser?.usuario || 'sistema').trim() || 'sistema',
+      documento_id: docRow?.id != null ? Number(docRow.id) : null,
+    });
+    const informe_avance_obra_workflow = {
+      ...prevWf,
+      correo_mantenimiento_default: correoDefault || prevWf.correo_mantenimiento_default,
+      informes,
+      historial: hist,
+    };
+    const nextCk = { ...prevCk, informe_avance_obra_workflow };
+    await this.updateSingleRow('proyectos_creg075_revision_aprobacion', 'proyecto_id = ?', [proyectoId], {
+      checklist_json: JSON.stringify(nextCk),
+      updated_by: String(jwtUser?.usuario || 'sistema').trim() || 'sistema',
+    });
+
+    if (docRow?.ruta_relativa) {
+      try {
+        const fullPath = path.join(process.cwd(), String(docRow.ruta_relativa));
+        const buffer = await fs.readFile(fullPath);
+        this.notificaciones.notificarInformeAvanceObraMantenimiento(proyectoId, {
+          destinatario: correoDestino,
+          tituloInforme: titulo,
+          buffer,
+          filename: String(docRow.nombre_original || path.basename(fullPath)),
+          mimeType: String(docRow.mime_type || archivo.mimetype || 'application/pdf'),
+        });
+      } catch {
+        this.notificaciones.notificarInformeAvanceObraMantenimiento(proyectoId, {
+          destinatario: correoDestino,
+          tituloInforme: titulo,
+          buffer: Buffer.from(archivo.buffer),
+          filename: String(archivo.originalname || 'informe_avance_obra.pdf'),
+          mimeType: String(archivo.mimetype || 'application/pdf'),
+        });
+      }
+    }
+
+    return { ...upload, informe_avance_obra_workflow, correo_destino: correoDestino };
+  }
+
   async validarDocumentoRevision(
     proyectoId: number,
     body: {
@@ -3350,6 +3934,25 @@ export class ProyectosService implements OnModuleInit {
       };
       await this.guardarPayloadFactibilidadEtapa(proyectoId, payload);
       return { updated: true, ambito: 'factibilidad' };
+    }
+
+    if (this.esTipoGestionDocumental(tipo)) {
+      const payload = await this.leerPayloadFactibilidadEtapa(proyectoId);
+      if (!payload.gestion_documental_habilitada || payload.gestion_documental_aprobada) {
+        throw new BadRequestException(
+          'La gestión documental no admite validaciones en el estado actual.',
+        );
+      }
+      payload.doc_validations = payload.doc_validations || {};
+      payload.doc_validations[tipo] = {
+        documento_id: Number(body.documento_id || 0),
+        estado: body.estado,
+        observacion: String(body.observacion || '').trim(),
+        fecha: new Date().toISOString(),
+        tipo_documento: tipo,
+      };
+      await this.guardarPayloadFactibilidadEtapa(proyectoId, payload);
+      return { updated: true, ambito: 'gestion_documental' };
     }
 
     const isEjecucion = tipo.startsWith('ejecucion_doc_');
@@ -3508,7 +4111,14 @@ export class ProyectosService implements OnModuleInit {
     }
     const solicitudAprobada =
       String(proyecto.solicitud_decision || '').trim() === 'Aprobado';
-    if (solicitudAprobada) {
+    if (solicitudAprobada && !factPayload.gestion_documental_habilitada) {
+      await this.habilitarPortalGestionDocumentalTrasAprobacionSolicitud(proyecto.id);
+      factPayload = await this.leerPayloadFactibilidadEtapa(proyecto.id);
+    }
+    if (factPayload.gestion_documental_habilitada && !factPayload.gestion_documental_aprobada) {
+      factPayload = await this.sincronizarTiposGestionDocumentalPendientes(proyecto.id);
+    }
+    if (solicitudAprobada && factPayload.gestion_documental_aprobada) {
       const faltantesDiseno = await this.listarDisenoDocsFaltantes(proyecto.id);
       if (
         faltantesDiseno.length &&
@@ -3525,7 +4135,7 @@ export class ProyectosService implements OnModuleInit {
     const extsDiseno = ProyectosService.EXTENSIONES_DISENO_PORTAL;
     let tiposPortalReq = [...(factPayload.required_doc_types || [])];
     if (
-      (solicitudAprobada || factPayload.solicitud_aprobada_diseno_portal) &&
+      factPayload.solicitud_aprobada_diseno_portal &&
       factPayload.public_upload_enabled
     ) {
       tiposPortalReq = [
@@ -3881,17 +4491,19 @@ export class ProyectosService implements OnModuleInit {
       throw new BadRequestException('Tipo de documento no valido.');
     }
 
-    const etapaFactRows = await this.dataSource.query(
-      `SELECT observaciones
-       FROM proyectos_creg075_etapas
-       WHERE proyecto_id = ? AND etapa_key = 'factibilidad_servicio'
-       LIMIT 1`,
-      [proyectoId],
-    );
-    const pub = this.parseFactibilidadPublicPayload(etapaFactRows?.[0]?.observaciones);
+    let factPayloadPub = await this.leerPayloadFactibilidadEtapa(proyectoId);
+    if (factPayloadPub.gestion_documental_habilitada && !factPayloadPub.gestion_documental_aprobada) {
+      factPayloadPub = await this.sincronizarTiposGestionDocumentalPendientes(proyectoId);
+    }
+    const pub = {
+      public_upload_enabled: factPayloadPub.public_upload_enabled,
+      required_doc_types: factPayloadPub.required_doc_types,
+      allowed_extensions: factPayloadPub.allowed_extensions,
+    };
     const esDocFactibilidadSolicitud =
       ProyectosService.TIPOS_DOC_FACTIBILIDAD_SOLICITUD.has(safeTipo);
     const esDocDisenoPortal = ProyectosService.TIPOS_DOC_DISENO_PORTAL.has(safeTipo);
+    const esDocGestionDocumental = this.esTipoGestionDocumental(safeTipo);
 
     const revRowsPub = await this.dataSource.query(
       `SELECT checklist_json FROM proyectos_creg075_revision_aprobacion WHERE proyecto_id = ? LIMIT 1`,
@@ -3937,7 +4549,7 @@ export class ProyectosService implements OnModuleInit {
 
     let allowed = false;
     let allowedExts: string[] = [];
-    if (pub.public_upload_enabled && (esDocFactibilidadSolicitud || esDocDisenoPortal)) {
+    if (pub.public_upload_enabled && (esDocFactibilidadSolicitud || esDocDisenoPortal || esDocGestionDocumental)) {
       const payloadFull = await this.leerPayloadFactibilidadEtapa(proyectoId);
       let disenoDev: Record<string, any> = {};
       try {
@@ -3967,9 +4579,11 @@ export class ProyectosService implements OnModuleInit {
         allowed = true;
         allowedExts = esDocDisenoPortal
           ? ProyectosService.EXTENSIONES_DISENO_PORTAL
-          : pub.allowed_extensions.length > 0
-            ? pub.allowed_extensions
-            : ['pdf', 'png', 'jpg', 'jpeg', 'awd'];
+          : esDocGestionDocumental
+            ? [...EXTENSIONES_GESTION_DOCUMENTAL_PORTAL]
+            : pub.allowed_extensions.length > 0
+              ? pub.allowed_extensions
+              : ['pdf', 'png', 'jpg', 'jpeg', 'awd'];
       }
     }
     if (!allowed && cartaJefePuedeSubir) {
@@ -4012,22 +4626,21 @@ export class ProyectosService implements OnModuleInit {
     const etapaKey = (etapaKeyHint || '').trim() || this.etapaKeyDesdeTipoDocumento(safeTipo);
     const out = await this.subirDocumentoRevision(proyectoId, safeTipo, archivo, etapaKey, undefined, true);
 
-    if ((esDocFactibilidadSolicitud || esDocDisenoPortal) && pub.public_upload_enabled) {
-      if (esDocFactibilidadSolicitud) {
-        const payloadFact = await this.leerPayloadFactibilidadEtapa(proyectoId);
-        payloadFact.doc_validations = payloadFact.doc_validations || {};
-        payloadFact.doc_validations[safeTipo] = {
-          estado: 'Pendiente',
-          observacion: '',
-          documento_id: 0,
-          fecha: new Date().toISOString(),
-          tipo_documento: safeTipo,
-        };
-        await this.guardarPayloadFactibilidadEtapa(proyectoId, payloadFact);
-      }
-      if (esDocDisenoPortal) {
-        await this.sincronizarPortalDisenoTrasCarga(proyectoId);
-      }
+    if ((esDocFactibilidadSolicitud || esDocGestionDocumental) && pub.public_upload_enabled) {
+      const payloadFact = await this.leerPayloadFactibilidadEtapa(proyectoId);
+      payloadFact.doc_validations = payloadFact.doc_validations || {};
+      payloadFact.doc_validations[safeTipo] = {
+        estado: 'Pendiente',
+        observacion: '',
+        documento_id: 0,
+        fecha: new Date().toISOString(),
+        tipo_documento: safeTipo,
+      };
+      await this.guardarPayloadFactibilidadEtapa(proyectoId, payloadFact);
+      this.notificaciones.notificarCorreccionRecibida(proyectoId);
+    }
+    if (esDocDisenoPortal && pub.public_upload_enabled) {
+      await this.sincronizarPortalDisenoTrasCarga(proyectoId);
       this.notificaciones.notificarCorreccionRecibida(proyectoId);
     }
 

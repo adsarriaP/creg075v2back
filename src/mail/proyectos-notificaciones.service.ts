@@ -287,18 +287,18 @@ export class ProyectosNotificacionesService {
           subtitle: 'NOTIFICACIÓN DE PROCESO',
           bodyHtml: buildNotificacionProcesoBody({
             mensaje:
-              'Su solicitud de proyecto fue <strong>aprobada</strong> por el equipo de proyectos EMCALI. Debe ingresar al portal de corrección y cargar el <strong>plano de diseño</strong> y el <strong>presupuesto de diseño</strong> para continuar el trámite.',
+              'Su solicitud de proyecto fue <strong>aprobada</strong> por el equipo de proyectos EMCALI. Debe ingresar al portal de corrección y cargar la <strong>documentación de gestión documental</strong> (checklist de conexiones complejas) para continuar el trámite. El plano en AutoCAD se solicitará en el paso de diseño, después de asignar el diseñador.',
             codigo,
             nombre: ctx.nombre,
             accion: 'Solicitud del servicio — Aprobada',
             etapaFlujoHtml: buildFlujoEtapasBody({
               etapaCompletada: FLUJO_ETAPAS.solicitud.nombre,
-              etapaSiguiente: FLUJO_ETAPAS.factibilidad.nombre,
+              etapaSiguiente: 'Gestión documental de diseño',
               pasoActual: FLUJO_ETAPAS.solicitud.paso,
               totalPasos: TOTAL_PASOS,
             }),
             link: this.linkCorreccionPortal(),
-            linkTexto: 'Ir a cargar plano y presupuesto',
+            linkTexto: 'Ir a cargar documentación',
           }),
         });
         return;
@@ -336,6 +336,53 @@ export class ProyectosNotificacionesService {
           }),
         });
       }
+    });
+  }
+
+  notificarGestionDocumentalDecision(
+    proyectoId: number,
+    decision: string,
+    resena?: string,
+    documentosDevueltos?: Array<{ tipo: string; etiqueta: string; observacion: string }>,
+  ): void {
+    this.safe(async () => {
+      const ctx = await this.cargarProyecto(proyectoId);
+      if (!ctx) return;
+      if (decision === 'Aprobado') {
+        await this.enviarSolicitante(ctx, {
+          subject: buildEmcaliMailSubject('Gestión documental aprobada', ctx.codigo),
+          title: 'Gestión documental aprobada',
+          subtitle: 'NOTIFICACIÓN DE PROCESO',
+          bodyHtml: buildNotificacionProcesoBody({
+            mensaje:
+              'EMCALI <strong>aprobó la gestión documental</strong> de su proyecto. El trámite continúa con la <strong>asignación del diseñador</strong>; luego podrá cargar el <strong>plano</strong> y el <strong>presupuesto de diseño</strong> por el portal.',
+            codigo: ctx.codigo,
+            nombre: ctx.nombre,
+            detalle: resena,
+            accion: 'Gestión documental — Aprobada',
+            link: this.linkEstadoPortal(),
+            linkTexto: 'Consultar estado del trámite',
+          }),
+        });
+        return;
+      }
+
+      const docs = documentosDevueltos?.length ? documentosDevueltos : [];
+      await this.enviarSolicitante(ctx, {
+        subject: buildEmcaliMailSubject('Gestión documental devuelta', ctx.codigo),
+        title: 'Debe corregir la gestión documental',
+        subtitle: 'NOTIFICACIÓN DE PROCESO',
+        bodyHtml: buildFactibilidadDocumentosDevueltosBody({
+          codigo: ctx.codigo,
+          nombre: ctx.nombre,
+          observacionesGenerales: resena,
+          documentos: docs.map((d) => ({
+            etiqueta: d.etiqueta,
+            observacion: d.observacion,
+          })),
+          linkCorreccion: this.linkCorreccionPortal(),
+        }),
+      });
     });
   }
 
@@ -936,6 +983,46 @@ export class ProyectosNotificacionesService {
           accion: 'Liquidación de diseño — Pendiente de pago',
           link: this.linkCorreccionPortal(),
           linkTexto: 'Ir al portal de corrección',
+        }),
+        attachments,
+      });
+    });
+  }
+
+  notificarInformeAvanceObraMantenimiento(
+    proyectoId: number,
+    params: {
+      destinatario: string;
+      tituloInforme: string;
+      buffer: Buffer;
+      filename: string;
+      mimeType: string;
+    },
+  ): void {
+    this.safe(async () => {
+      const ctx = await this.cargarProyecto(proyectoId);
+      if (!ctx) return;
+      const attachments: CorreoAdjuntoPayload[] = [
+        {
+          filename: params.filename,
+          content: params.buffer.toString('base64'),
+          encoding: 'base64',
+          contentType: params.mimeType || 'application/pdf',
+        },
+      ];
+      await this.enviarVarios([params.destinatario], {
+        subject: buildEmcaliMailSubject('Informe avance de obra', ctx.codigo),
+        title: 'Informe de avance de obra — Mantenimiento',
+        subtitle: 'NOTIFICACIÓN INTERNA — MANTENIMIENTO',
+        bodyHtml: buildNotificacionProcesoBody({
+          mensaje: `Se cargó el documento <strong>${params.tituloInforme}</strong> en supervisión. El archivo va adjunto para su gestión en <strong>ejecución de obras / mantenimiento</strong>.`,
+          codigo: ctx.codigo,
+          nombre: ctx.nombre,
+          accion: 'Informe avance de obra — Documento recibido',
+          link: this.getFrontBaseUrl()
+            ? `${this.getFrontBaseUrl()}/proyectos-panel/${proyectoId}`
+            : undefined,
+          linkTexto: 'Abrir proyecto en gestión',
         }),
         attachments,
       });

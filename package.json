@@ -17,7 +17,10 @@
     "test:watch": "jest --watch",
     "test:cov": "jest --coverage",
     "test:debug": "node --inspect-brk -r tsconfig-paths/register -r ts-node/register node_modules/.bin/jest --runInBand",
-    "test:e2e": "jest --config ./test/jest-e2e.json"
+    "test:e2e": "jest --config ./test/jest-e2e.json",
+    "migrate:creg075-pilot": "node scripts/migrate-creg075-pilot.js",
+    "migrate:creg075-verify": "node scripts/migrate-creg075-pilot.js --verify",
+    "export:database": "node scripts/export-database.js"
   },
   "dependencies": {
     "@nestjs/common": "^10.3.9",
