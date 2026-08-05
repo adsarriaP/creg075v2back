@@ -4342,8 +4342,8 @@ export class ProyectosService implements OnModuleInit {
 
     const campos = solicitudDevuelta
       ? editableFields.reduce((acc: Record<string, any>, key: string) => {
-          acc[key] = formulario?.[key] ?? '';
-          return acc;
+      acc[key] = formulario?.[key] ?? '';
+      return acc;
         }, {})
       : {};
 
