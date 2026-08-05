@@ -51,7 +51,11 @@ export class ProyectosAuthService {
       [usuario],
     );
 
-    const rol = roles?.[0]?.rol ?? null;
+    let rol = roles?.[0]?.rol ?? null;
+    // Cargo 1 = administrador del módulo aunque falte fila en proyectos_roles_usuarios
+    if (!rol && Number(user.id_cargo) === 1) {
+      rol = 'administrador';
+    }
     const permisos = permisosRows?.[0] ?? null;
     const jwtPayload = { sub: user.id, usuario: user.usuario, rol, id_cargo: user.id_cargo };
     const token = await this.jwtService.signAsync(jwtPayload);

@@ -344,13 +344,23 @@ export class DatabaseBootstrapService implements OnModuleInit {
       `SELECT id FROM usuarios WHERE BINARY usuario = BINARY ? LIMIT 1`,
       [usuario],
     );
-    if (exists?.length) return;
 
-    await this.dataSource.query(
-      `INSERT INTO usuarios (nombre, usuario, contraseña, correo, fecha, id_cargo)
-       VALUES (?, ?, ?, ?, NOW(), 1)`,
-      [nombre, usuario, contraseña, correo],
-    );
+    if (!exists?.length) {
+      await this.dataSource.query(
+        `INSERT INTO usuarios (nombre, usuario, contraseña, correo, fecha, id_cargo)
+         VALUES (?, ?, ?, ?, NOW(), 1)`,
+        [nombre, usuario, contraseña, correo],
+      );
+      this.logger.log(
+        `Usuario administrador inicial creado: "${usuario}" (BOOTSTRAP_ADMIN_* en .env).`,
+      );
+    } else {
+      // Asegura cargo admin aunque el usuario ya existiera sin rol/cargo.
+      await this.dataSource.query(
+        `UPDATE usuarios SET id_cargo = 1 WHERE BINARY usuario = BINARY ? AND (id_cargo IS NULL OR id_cargo <> 1)`,
+        [usuario],
+      );
+    }
 
     await this.dataSource.query(
       `INSERT INTO proyectos_roles_usuarios (usuario, rol) VALUES (?, 'administrador')
@@ -369,10 +379,6 @@ export class DatabaseBootstrapService implements OnModuleInit {
          puede_editar = 1,
          puede_eliminar = 1`,
       [usuario],
-    );
-
-    this.logger.log(
-      `Usuario administrador inicial: "${usuario}" (configure BOOTSTRAP_ADMIN_* en .env para personalizar).`,
     );
   }
 }

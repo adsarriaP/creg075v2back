@@ -13,7 +13,9 @@ export class AuthGuard implements CanActivate {
     const token = this.extractTokenFromHeader(request);
 
     if (!token) {
-      throw new UnauthorizedException();
+      throw new UnauthorizedException(
+        'Token no enviado. Cierre sesión e inicie de nuevo.',
+      );
     }
 
     try {
@@ -30,9 +32,12 @@ export class AuthGuard implements CanActivate {
         usuario: payload.usuario,
         rol: String(roleNameRaw || '').toLowerCase().trim(),
         cargoId: String(payload?.id_cargo ?? payload?.idCargo ?? '').trim(),
+        id_cargo: payload?.id_cargo ?? payload?.idCargo ?? null,
       };
     } catch (error) {
-      throw new UnauthorizedException();
+      throw new UnauthorizedException(
+        'Token inválido o expirado. Cierre sesión e inicie de nuevo.',
+      );
     }
 
     return true;

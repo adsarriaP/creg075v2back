@@ -3,6 +3,7 @@ import { JwtModule } from '@nestjs/jwt';
 import { MailModule } from '../mail/mail.module';
 import { ProyectosController } from './proyectos.controller';
 import { ProyectosService } from './proyectos.service';
+import { JwtAuthGuard } from '../proyectos-auth/jwt-auth.guard';
 
 @Module({
   imports: [
@@ -12,6 +13,6 @@ import { ProyectosService } from './proyectos.service';
     }),
   ],
   controllers: [ProyectosController],
-  providers: [ProyectosService],
+  providers: [ProyectosService, JwtAuthGuard],
 })
 export class ProyectosModule {}

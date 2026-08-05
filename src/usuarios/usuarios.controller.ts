@@ -1,11 +1,20 @@
-import { Controller, Get, Post, Body, Patch, Param, Delete, Put } from '@nestjs/common';
+import {
+  Body,
+  Controller,
+  Delete,
+  Get,
+  Param,
+  Patch,
+  Post,
+  UseGuards,
+} from '@nestjs/common';
 import { UsuariosService } from './usuarios.service';
 import { CreateUsuarioDto } from './dto/create-usuario.dto';
 import { UpdateUsuarioDto } from './dto/update-usuario.dto';
-import { Role } from 'src/common/enums/rol.enum';
-import { Auth } from 'src/auth/decorators/auth.decorator';
+import { JwtAuthGuard } from '../proyectos-auth/jwt-auth.guard';
+import { ProyectosAdminGuard } from '../proyectos-auth/proyectos-admin.guard';
 
-@Auth(Role.Administrador)
+@UseGuards(JwtAuthGuard, ProyectosAdminGuard)
 @Controller('usuarios')
 export class UsuariosController {
   constructor(private readonly usuariosService: UsuariosService) {}

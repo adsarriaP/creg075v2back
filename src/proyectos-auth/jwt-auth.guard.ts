@@ -12,18 +12,24 @@ export class JwtAuthGuard implements CanActivate {
 
   canActivate(context: ExecutionContext): boolean {
     const req = context.switchToHttp().getRequest();
-    const authHeader = req.headers.authorization || '';
+    const authHeader = String(req.headers.authorization || req.headers.Authorization || '');
     const [type, token] = authHeader.split(' ');
 
     if (type !== 'Bearer' || !token) {
-      throw new UnauthorizedException('Token no enviado.');
+      throw new UnauthorizedException(
+        'Token no enviado. Cierre sesión e inicie de nuevo.',
+      );
     }
 
     try {
-      req.user = this.jwtService.verify(token);
+      req.user = this.jwtService.verify(token, {
+        secret: process.env.JWT_SECRET || 'proyectos-secret',
+      });
       return true;
     } catch {
-      throw new UnauthorizedException('Token inválido.');
+      throw new UnauthorizedException(
+        'Token inválido o expirado. Cierre sesión e inicie de nuevo.',
+      );
     }
   }
 }

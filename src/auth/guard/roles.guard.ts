@@ -1,17 +1,18 @@
 import { ROLES_KEY } from '../decorators/rol.decorator';
-import { CanActivate, ExecutionContext, Injectable } from '@nestjs/common';
+import {
+  CanActivate,
+  ExecutionContext,
+  ForbiddenException,
+  Injectable,
+} from '@nestjs/common';
 import { Reflector } from '@nestjs/core';
 import { Role } from '../../common/enums/rol.enum';
 
 @Injectable()
 export class RolesGuard implements CanActivate {
+  constructor(private readonly reflector: Reflector) {}
 
-  constructor(private readonly reflector: Reflector){}
-
-  canActivate(
-    context: ExecutionContext,
-  ): boolean {
-
+  canActivate(context: ExecutionContext): boolean {
     const roles = this.reflector.getAllAndOverride<Role[]>(ROLES_KEY, [
       context.getHandler(),
       context.getClass(),
@@ -24,19 +25,22 @@ export class RolesGuard implements CanActivate {
     const { user } = context.switchToHttp().getRequest();
 
     if (!user) {
-      return false;
+      throw new ForbiddenException('No hay datos de sesión en la petición.');
     }
 
-    const cargoId = Number(String(user?.cargoId || '').trim() || 0);
+    const cargoId = Number(
+      String(user?.cargoId ?? user?.id_cargo ?? '').trim() || 0,
+    );
     if (cargoId === 1) {
       return true;
     }
 
     if (!user.rol) {
-      return false;
+      throw new ForbiddenException(
+        'Su usuario no tiene rol asignado en el módulo. Solicite acceso al administrador.',
+      );
     }
 
-    // Permitir a los roles superiores realizar acciones de roles inferiores
     const roleHierarchy = {
       [Role.Trabajador]: 1,
       [Role.Jefe_a_cargo]: 2,
@@ -45,7 +49,6 @@ export class RolesGuard implements CanActivate {
       [Role.Administrador]: 5,
     };
 
-    // Verificar si el usuario tiene uno de los roles permitidos
     const normalizedUserRole = String(user.rol).toLowerCase().trim();
     const normalizedUserRoleKey = normalizedUserRole.includes('admin')
       ? Role.Administrador
@@ -64,6 +67,12 @@ export class RolesGuard implements CanActivate {
       );
     });
 
-    return hasRole;
+    if (!hasRole) {
+      throw new ForbiddenException(
+        'No tiene permisos suficientes para esta acción.',
+      );
+    }
+
+    return true;
   }
 }

@@ -7,9 +7,11 @@ import { LogModule } from 'src/log/log.module';
 import { Log } from 'src/log/entities/log.entity';
 import { JwtModule } from '@nestjs/jwt';
 import { MailModule } from '../mail/mail.module';
+import { JwtAuthGuard } from '../proyectos-auth/jwt-auth.guard';
+import { ProyectosAdminGuard } from '../proyectos-auth/proyectos-admin.guard';
 
 @Module({
-  imports:[
+  imports: [
     MailModule,
     TypeOrmModule.forFeature([Usuario, Log]),
     LogModule,
@@ -19,9 +21,7 @@ import { MailModule } from '../mail/mail.module';
     }),
   ],
   controllers: [UsuariosController],
-  providers: [UsuariosService],
-  exports:[
-    TypeOrmModule, UsuariosService
-  ]
+  providers: [UsuariosService, JwtAuthGuard, ProyectosAdminGuard],
+  exports: [TypeOrmModule, UsuariosService],
 })
 export class UsuariosModule {}
